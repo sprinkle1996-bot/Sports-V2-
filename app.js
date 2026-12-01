@@ -496,7 +496,7 @@ const statusFinalBtnEl = document.getElementById("status-final-btn");
 const standingsModeBarEl = document.getElementById("standings-mode-bar");
 const searchInputEl = document.getElementById("search-input");
 const searchClearEl = document.getElementById("search-clear");
-const searchTeamResultsEl = document.getElementById("search-team-results");
+const searchWrapEl = document.querySelector(".search-wrap");
 const refreshBtnEl = document.getElementById("refresh-btn");
 const ptrIndicatorEl = document.getElementById("ptr-indicator");
 
@@ -535,7 +535,6 @@ const articleBodyCache = new Map();
 const openDrawers = new Map();
 const openLeaderboardRecaps = new Set();
 const selectedF1Sessions = new Map();
-let allTeamsPromise = null;
 
 function escapeHtml(str) {
   return String(str ?? "")
@@ -3900,12 +3899,29 @@ async function loadCombinedNews(silent = false) {
 }
 
 /* ---------- GLOBAL TEAM DIRECTORY SEARCH (BEYOND SELECTED DATE) ---------- */
+let teamsFetchInFlight = false;
+let teamsFetchDone = false;
+
+function getSearchTeamResultsEl() {
+  let el = document.getElementById("search-team-results");
+  if (!el && searchWrapEl) {
+    el = document.createElement("div");
+    el.id = "search-team-results";
+    el.className = "search-team-results";
+    searchWrapEl.appendChild(el);
+  }
+  return el;
+}
+
 async function fetchLeagueTeams(league) {
   if (leagueTeamsCache.has(league.path)) return leagueTeamsCache.get(league.path);
   try {
     const limit = league.allLabel ? 700 : 500;
     const res = await fetch(`https://site.api.espn.com/apis/site/v2/sports/${league.path}/teams?limit=${limit}`);
-    if (!res.ok) return [];
+    if (!res.ok) {
+      leagueTeamsCache.set(league.path, []);
+      return [];
+    }
     const data = await res.json();
     const rawList = data?.sports?.[0]?.leagues?.[0]?.teams || data?.teams || [];
     const teams = rawList.map(item => {
@@ -3927,36 +3943,41 @@ async function fetchLeagueTeams(league) {
     leagueTeamsCache.set(league.path, teams);
     return teams;
   } catch {
+    leagueTeamsCache.set(league.path, []);
     return [];
   }
 }
 
 function ensureAllTeamDirectories() {
-  if (allTeamsPromise) return allTeamsPromise;
+  if (teamsFetchDone || teamsFetchInFlight) return;
+  teamsFetchInFlight = true;
   const teamLeagues = LEAGUES.filter(l => l.type === "team");
-  allTeamsPromise = Promise.allSettled(teamLeagues.map(l => fetchLeagueTeams(l)));
-  return allTeamsPromise;
+  const jobs = teamLeagues.map(l =>
+    fetchLeagueTeams(l).then(() => {
+      if (searchQuery.trim().length >= 2) renderTeamSearchResults();
+    })
+  );
+  Promise.allSettled(jobs).finally(() => {
+    teamsFetchInFlight = false;
+    teamsFetchDone = true;
+    if (searchQuery.trim().length >= 2) renderTeamSearchResults();
+  });
 }
 
 function renderTeamSearchResults() {
-  if (!searchTeamResultsEl) return;
+  const resultsEl = getSearchTeamResultsEl();
+  if (!resultsEl) return;
+
   const q = searchQuery.trim().toLowerCase();
   if (q.length < 2) {
-    searchTeamResultsEl.classList.remove("open");
-    searchTeamResultsEl.innerHTML = "";
+    resultsEl.classList.remove("open");
+    resultsEl.innerHTML = "";
     return;
   }
+
+  if (!teamsFetchDone) ensureAllTeamDirectories();
 
   const teamLeagues = LEAGUES.filter(l => l.type === "team");
-  const allLoaded = teamLeagues.every(l => leagueTeamsCache.has(l.path));
-
-  if (!allLoaded) {
-    searchTeamResultsEl.classList.add("open");
-    searchTeamResultsEl.innerHTML = `<div class="search-team-status">Searching all teams...</div>`;
-    ensureAllTeamDirectories().then(() => renderTeamSearchResults());
-    return;
-  }
-
   const matches = [];
   teamLeagues.forEach(league => {
     const list = leagueTeamsCache.get(league.path) || [];
@@ -3975,16 +3996,21 @@ function renderTeamSearchResults() {
   });
 
   if (matches.length === 0) {
-    searchTeamResultsEl.classList.remove("open");
-    searchTeamResultsEl.innerHTML = "";
+    if (teamsFetchInFlight) {
+      resultsEl.classList.add("open");
+      resultsEl.innerHTML = `<div class="search-team-status">Searching all teams...</div>`;
+    } else {
+      resultsEl.classList.remove("open");
+      resultsEl.innerHTML = "";
+    }
     return;
   }
 
   matches.sort((a, b) => b._score - a._score || a.fullName.localeCompare(b.fullName));
   const top = matches.slice(0, 12);
 
-  searchTeamResultsEl.classList.add("open");
-  searchTeamResultsEl.innerHTML = `
+  resultsEl.classList.add("open");
+  resultsEl.innerHTML = `
     <div class="search-team-header">
       <span>Teams (${matches.length})</span>
       <span>Tap for full team page</span>
@@ -4149,18 +4175,20 @@ searchClearEl.addEventListener("click", () => {
   applySearchToCurrentView();
 });
 
-searchTeamResultsEl.addEventListener("click", (e) => {
-  const starBtn = e.target.closest(".star-btn");
-  if (!starBtn) return;
-  e.stopPropagation();
-  toggleFavorite(
-    starBtn.dataset.league,
-    starBtn.dataset.favId || null,
-    starBtn.dataset.favName,
-    [starBtn.dataset.favFull]
-  );
-  renderTeamSearchResults();
-});
+if (searchWrapEl) {
+  searchWrapEl.addEventListener("click", (e) => {
+    const starBtn = e.target.closest(".search-team-results .star-btn");
+    if (!starBtn) return;
+    e.stopPropagation();
+    toggleFavorite(
+      starBtn.dataset.league,
+      starBtn.dataset.favId || null,
+      starBtn.dataset.favName,
+      [starBtn.dataset.favFull]
+    );
+    renderTeamSearchResults();
+  });
+}
 
 leagueButtonsEl.addEventListener("click", (e) => {
   if (suppressLeagueClick) return;
