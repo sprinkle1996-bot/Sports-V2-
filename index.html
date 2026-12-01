@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#000000" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="Sports" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>Sports</title>
+  <link id="favicon-link" rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 180 180'%3E%3Crect width='180' height='180' rx='38' fill='%231b5e20'/%3E%3Crect x='0' y='0' width='180' height='26' fill='%23144518'/%3E%3Crect x='0' y='154' width='180' height='26' fill='%23144518'/%3E%3Crect x='0' y='48' width='180' height='22' fill='%23216e27'/%3E%3Crect x='0' y='92' width='180' height='22' fill='%23216e27'/%3E%3Crect x='0' y='136' width='180' height='18' fill='%23216e27'/%3E%3Cg stroke='%23ffffff' stroke-width='3' opacity='0.85'%3E%3Cline x1='14' y1='26' x2='166' y2='26'/%3E%3Cline x1='14' y1='58' x2='166' y2='58'/%3E%3Cline x1='14' y1='90' x2='166' y2='90' stroke-width='4'/%3E%3Cline x1='14' y1='122' x2='166' y2='122'/%3E%3Cline x1='14' y1='154' x2='166' y2='154'/%3E%3Crect x='14' y='14' width='152' height='152' rx='8' fill='none' stroke-width='4'/%3E%3C/g%3E%3Cellipse cx='90' cy='90' rx='24' ry='14' fill='%237a3b14' stroke='%23ffffff' stroke-width='3'/%3E%3Cline x1='80' y1='90' x2='100' y2='90' stroke='%23ffffff' stroke-width='2.5' stroke-linecap='round'/%3E%3C/svg%3E" />
+  <link id="apple-icon-link" rel="apple-touch-icon" sizes="180x180" href="" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <div class="sticky-header">
+      <div class="top-bar">
+        <h1>Sports</h1>
+        <div class="header-actions">
+          <button class="icon-btn" id="fav-toggle-btn">★ Pins</button>
+          <button class="icon-btn" id="refresh-btn"><span>↻</span></button>
+        </div>
+      </div>
+      <div class="controls" id="league-buttons"></div>
+    </div>
+
+    <div class="ptr-indicator" id="ptr-indicator">↓ Pull to refresh</div>
+
+    <div class="main">
+      <div class="fav-panel" id="fav-panel">
+        <div class="fav-panel-header">
+          <div class="fav-panel-title" id="fav-panel-title">Pinned</div>
+          <button type="button" class="reset-order-btn" id="reset-order-btn">Reset Tab Order</button>
+        </div>
+        <form class="fav-form" id="fav-form">
+          <select id="fav-league-select" style="display:none;"></select>
+          <input type="text" id="fav-input" placeholder="Add team or player..." autocomplete="off" />
+          <button type="submit">Add</button>
+        </form>
+        <div class="fav-chips" id="fav-chips"></div>
+      </div>
+
+      <div class="segmented-row" id="view-tabs-row">
+        <div class="segmented three-col" id="view-tabs">
+          <button data-view="scores" class="active">Scores</button>
+          <button data-view="standings">Standings</button>
+          <button data-view="news">News</button>
+        </div>
+      </div>
+
+      <div class="search-wrap">
+        <span class="search-icon">🔍</span>
+        <input
+          type="search"
+          class="search-input"
+          id="search-input"
+          placeholder="Search teams, players, or headlines..."
+          autocomplete="off"
+        />
+        <button type="button" class="search-clear" id="search-clear" aria-label="Clear search">×</button>
+      </div>
+
+      <div class="date-bar" id="date-bar">
+        <div class="date-segmented" id="date-tabs">
+          <button data-date-mode="yesterday">Yesterday</button>
+          <button data-date-mode="today" class="active">Today</button>
+          <button data-date-mode="tomorrow">Tomorrow</button>
+        </div>
+        <div class="custom-date-wrap">
+          <span class="custom-date-btn" id="custom-date-label">📅 Date</span>
+          <input type="date" class="custom-date-input" id="custom-date-input" aria-label="Pick a date" />
+        </div>
+      </div>
+
+      <div class="status-filter" id="status-filter">
+        <div class="segmented three-col" id="status-filter-tabs">
+          <button data-status="all" class="active" id="status-all-btn">All</button>
+          <button data-status="live" id="status-live-btn"><span class="live-dot">●</span> Live</button>
+          <button data-status="final" id="status-final-btn">Final</button>
+        </div>
+      </div>
+
+      <div class="standings-mode-bar" id="standings-mode-bar">
+        <div class="segmented" id="standings-mode-tabs">
+          <button data-st-mode="tables" class="active">Tables</button>
+          <button data-st-mode="bracket">🏆 Playoff Bracket</button>
+        </div>
+      </div>
+
+      <div class="college-filter" id="college-filter">
+        <div class="segmented" id="college-filter-tabs">
+          <button data-filter="all" class="active" id="college-all-label">All FBS</button>
+          <button data-filter="top25">Top 25</button>
+        </div>
+      </div>
+
+      <div id="content">Loading...</div>
+    </div>
+  </div>
+
+  <!-- Full-Screen Team Page Overlay -->
+  <div class="team-page" id="team-page" role="dialog" aria-modal="true" aria-labelledby="tp-name">
+    <div class="team-page-shell">
+      <div class="team-hero" id="tp-hero">
+        <img class="team-hero-watermark" id="tp-watermark" src="" alt="" style="display:none;" />
+        <div class="team-hero-top">
+          <button type="button" class="team-back-btn" onclick="window.__closeTeamPage()" aria-label="Back">‹</button>
+          <button type="button" class="team-follow-btn" id="tp-follow-btn" onclick="window.__toggleTeamPageFollow()">Follow</button>
+        </div>
+        <div class="team-hero-info">
+          <h2 class="team-hero-name" id="tp-name">Team</h2>
+          <div class="team-hero-sub" id="tp-sub">Loading...</div>
+        </div>
+      </div>
+      <div class="team-tabs" id="tp-tabs">
+        <button type="button" data-tp-tab="scores" class="active" onclick="window.__switchTeamTab('scores')">Scores</button>
+        <button type="button" data-tp-tab="news" onclick="window.__switchTeamTab('news')">News</button>
+        <button type="button" data-tp-tab="standings" onclick="window.__switchTeamTab('standings')">Standings</button>
+        <button type="button" data-tp-tab="stats" onclick="window.__switchTeamTab('stats')">Stats</button>
+        <button type="button" data-tp-tab="roster" onclick="window.__switchTeamTab('roster')">Roster</button>
+        <button type="button" data-tp-tab="depth" onclick="window.__switchTeamTab('depth')">Depth Chart</button>
+      </div>
+      <div class="team-body" id="tp-body"></div>
+    </div>
+  </div>
+
+  <!-- In-App Player Season Stats Sheet -->
+  <div class="player-modal-backdrop" id="player-modal-backdrop" onclick="if (event.target === this) window.__closePlayerModal()">
+    <div class="player-modal" role="dialog" aria-modal="true" aria-labelledby="pm-name">
+      <div class="player-modal-header">
+        <div class="player-modal-id">
+          <img class="player-modal-avatar" id="pm-avatar" src="" alt="" style="display:none;" />
+          <div style="min-width:0;">
+            <div class="player-modal-name" id="pm-name">Player</div>
+            <div class="player-modal-sub" id="pm-sub"></div>
+          </div>
+        </div>
+        <button type="button" class="player-modal-close" onclick="window.__closePlayerModal()" aria-label="Close">✕</button>
+      </div>
+      <div class="player-modal-body" id="pm-body">
+        <div class="empty" style="padding:24px 0;">Loading season stats...</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- In-App News Article Reader Sheet -->
+  <div class="player-modal-backdrop" id="news-modal-backdrop" onclick="if (event.target === this) window.__closeNewsModal()">
+    <div class="player-modal" role="dialog" aria-modal="true" aria-labelledby="nm-source">
+      <div class="player-modal-header">
+        <div style="min-width:0;">
+          <div class="player-modal-name" id="nm-source">Article</div>
+          <div class="player-modal-sub" id="nm-meta"></div>
+        </div>
+        <button type="button" class="player-modal-close" onclick="window.__closeNewsModal()" aria-label="Close">✕</button>
+      </div>
+      <div class="player-modal-body" id="nm-body"></div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
