@@ -155,7 +155,7 @@ h1 { font-size: 1.7rem; font-weight: 800; letter-spacing: -0.03em; margin: 0; }
 .search-icon {
   position: absolute;
   left: 12px;
-  top: 50%;
+  top: 19px;
   transform: translateY(-50%);
   color: var(--text-sec);
   font-size: 0.85rem;
@@ -176,7 +176,7 @@ h1 { font-size: 1.7rem; font-weight: 800; letter-spacing: -0.03em; margin: 0; }
 .search-clear {
   position: absolute;
   right: 8px;
-  top: 50%;
+  top: 19px;
   transform: translateY(-50%);
   background: var(--surface-2);
   color: var(--text-sec);
@@ -193,6 +193,80 @@ h1 { font-size: 1.7rem; font-weight: 800; letter-spacing: -0.03em; margin: 0; }
   padding: 0;
 }
 .search-clear.visible { display: flex; }
+
+/* Global Team Search Results Panel */
+.search-team-results {
+  display: none;
+  margin-top: 8px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  overflow: hidden;
+  max-height: 300px;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+.search-team-results.open { display: block; }
+.search-team-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 8px 12px;
+  font-size: 0.68rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-sec);
+  background: #141416;
+  border-bottom: 1px solid var(--border);
+}
+.search-team-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--border);
+}
+.search-team-row:last-child { border-bottom: none; }
+.search-team-btn {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+  border: none;
+  padding: 0;
+  color: var(--text);
+  cursor: pointer;
+  text-align: left;
+  font-family: inherit;
+}
+.search-team-btn img {
+  width: 24px;
+  height: 24px;
+  object-fit: contain;
+  flex-shrink: 0;
+}
+.search-team-name {
+  font-size: 0.92rem;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.search-team-abbr {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--text-dim);
+  flex-shrink: 0;
+}
+.search-team-status {
+  padding: 12px;
+  font-size: 0.8rem;
+  color: var(--text-sec);
+  text-align: center;
+}
 
 /* Segmented Controls */
 .segmented-row { display: flex; gap: 10px; margin-bottom: 12px; align-items: center; }
