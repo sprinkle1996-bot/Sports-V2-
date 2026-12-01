@@ -2139,8 +2139,378 @@ function renderFieldHtml(data) {
         </div>
       ` : ""}
       ${driveDesc ? `<div class="drive-summary-line">Drive: ${escapeHtml(driveDesc)}</div>` : ""}
+      ${renderWinProbBarHtml(data)}
     </div>
   `;
+}
+
+/* ---------- MULTI-SPORT ESPN GAMECAST TRACKERS ---------- */
+function getTrackerLabel(leaguePath) {
+  if (leaguePath === "football/nfl" || leaguePath === "football/college-football") return "Field";
+  if (leaguePath === "basketball/nba" || leaguePath === "basketball/mens-college-basketball") return "Court";
+  if (leaguePath === "baseball/mlb") return "Diamond";
+  if (leaguePath === "hockey/nhl") return "Rink";
+  if (leaguePath.startsWith("soccer/")) return "Pitch";
+  if (leaguePath.startsWith("cricket/")) return "Overs";
+  return "Live";
+}
+
+function getHeaderTeams(data) {
+  const comps = data.header?.competitions?.[0]?.competitors || [];
+  const away = comps.find(c => c.homeAway === "away") || comps[0] || {};
+  const home = comps.find(c => c.homeAway === "home") || comps[1] || {};
+  return {
+    awayId: String(away.team?.id || ""),
+    homeId: String(home.team?.id || ""),
+    awayAbbr: away.team?.abbreviation || "AWAY",
+    homeAbbr: home.team?.abbreviation || "HOME",
+    awayColor: away.team?.color ? `#${away.team.color}` : "#0a84ff",
+    homeColor: home.team?.color ? `#${home.team.color}` : "#ff453a"
+  };
+}
+
+function renderWinProbBarHtml(data) {
+  const wp = data.winprobability;
+  if (!Array.isArray(wp) || wp.length === 0) return "";
+  const latest = wp[wp.length - 1];
+  if (typeof latest?.homeWinPercentage !== "number") return "";
+  const t = getHeaderTeams(data);
+  const homePct = Math.round(latest.homeWinPercentage * 100);
+  const awayPct = Math.max(0, 100 - homePct);
+  return `
+    <div class="wp-wrap">
+      <div class="wp-labels">
+        <span>${escapeHtml(t.awayAbbr)} ${awayPct}%</span>
+        <span>Win Probability</span>
+        <span>${homePct}% ${escapeHtml(t.homeAbbr)}</span>
+      </div>
+      <div class="wp-track">
+        <div class="wp-seg" style="width:${awayPct}%;background:${escapeHtml(t.awayColor)};"></div>
+        <div class="wp-seg" style="width:${homePct}%;background:${escapeHtml(t.homeColor)};"></div>
+      </div>
+    </div>
+  `;
+}
+
+function renderLastPlayBox(play, fallbackLabel = "Last Play") {
+  if (!play?.text && !play?.shortText) return "";
+  const period = play.period?.displayValue || (play.period?.number ? `P${play.period.number}` : "");
+  const clock = play.clock?.displayValue || "";
+  const score = (play.awayScore !== undefined && play.homeScore !== undefined)
+    ? `${play.awayScore}-${play.homeScore}`
+    : "";
+  const meta = [period, clock, score].filter(Boolean).join(" · ");
+  return `
+    <div class="last-play-box">
+      <div class="last-play-meta">
+        <span>${escapeHtml(fallbackLabel)}</span>
+        <span>${escapeHtml(meta)}</span>
+      </div>
+      <div>${escapeHtml(play.text || play.shortText)}</div>
+    </div>
+  `;
+}
+
+/* NBA / CBB: Hardwood Half-Court Shot Chart */
+function renderCourtHtml(data) {
+  const plays = data.plays || [];
+  if (plays.length === 0) {
+    return `<div class="empty" style="padding:16px 0;">Court & shot tracker will appear once the game tips off.</div>`;
+  }
+  const t = getHeaderTeams(data);
+  const lastPlay = plays[plays.length - 1];
+  const validCoord = (c) => c && typeof c.x === "number" && typeof c.y === "number" && Math.abs(c.x) < 1000 && Math.abs(c.y) < 1000;
+
+  const shots = plays
+    .filter(p => p.shootingPlay && validCoord(p.coordinate))
+    .slice(-14);
+
+  const dotsSvg = shots.map((p, i) => {
+    const isLast = i === shots.length - 1;
+    const isAway = String(p.team?.id || "") === t.awayId;
+    const color = isAway ? t.awayColor : t.homeColor;
+    const cx = Math.max(4, Math.min(96, (p.coordinate.x / 50) * 100));
+    const cy = Math.max(6, Math.min(62, 6 + (Math.min(47, Math.abs(p.coordinate.y)) / 47) * 56));
+    const made = Boolean(p.scoringPlay);
+    const halo = isLast ? `<circle cx="${cx}" cy="${cy}" r="5.2" fill="none" stroke="#ffd60a" stroke-width="1.1" />` : "";
+    if (made) {
+      return `${halo}<circle cx="${cx}" cy="${cy}" r="${isLast ? 3.2 : 2.5}" fill="${escapeHtml(color)}" stroke="#ffffff" stroke-width="0.7" />`;
+    }
+    return `${halo}<circle cx="${cx}" cy="${cy}" r="${isLast ? 3 : 2.3}" fill="rgba(0,0,0,0.55)" stroke="${escapeHtml(color)}" stroke-width="1.2" />`;
+  }).join("");
+
+  const statusText = data.header?.competitions?.[0]?.status?.type?.shortDetail || "";
+
+  return `
+    <div class="field-card">
+      <div class="field-header">
+        <span class="field-poss">🏀 Shot Chart (Last ${shots.length} Shots)</span>
+        <span class="field-situation">${escapeHtml(statusText)}</span>
+      </div>
+      <div class="field-svg-wrap">
+        <svg viewBox="0 0 100 66" xmlns="http://www.w3.org/2000/svg">
+          <rect x="0" y="0" width="100" height="66" rx="4" fill="#c4945a" />
+          <rect x="2" y="2" width="96" height="62" fill="none" stroke="rgba(255,255,255,0.8)" stroke-width="0.8" />
+          <rect x="34" y="2" width="32" height="26" fill="rgba(0,0,0,0.16)" stroke="rgba(255,255,255,0.85)" stroke-width="0.8" />
+          <circle cx="50" cy="28" r="10" fill="none" stroke="rgba(255,255,255,0.85)" stroke-width="0.7" />
+          <path d="M 8 2 L 8 18 A 42 42 0 0 0 92 18 L 92 2" fill="none" stroke="rgba(255,255,255,0.85)" stroke-width="0.8" />
+          <line x1="44" y1="6" x2="56" y2="6" stroke="#ffffff" stroke-width="1.1" />
+          <circle cx="50" cy="8.5" r="1.8" fill="none" stroke="#ff5700" stroke-width="0.9" />
+          ${dotsSvg}
+        </svg>
+      </div>
+      <div class="tracker-legend">
+        <span><svg width="10" height="10"><circle cx="5" cy="5" r="4" fill="${escapeHtml(t.awayColor)}" /></svg> ${escapeHtml(t.awayAbbr)}</span>
+        <span><svg width="10" height="10"><circle cx="5" cy="5" r="4" fill="${escapeHtml(t.homeColor)}" /></svg> ${escapeHtml(t.homeAbbr)}</span>
+        <span>● Make</span>
+        <span>○ Miss</span>
+      </div>
+      ${renderLastPlayBox(lastPlay)}
+      ${renderWinProbBarHtml(data)}
+    </div>
+  `;
+}
+
+/* MLB: Baseball Diamond + B-S-O Count */
+function renderDiamondHtml(data) {
+  const plays = data.plays || [];
+  const sit = data.situation || data.header?.competitions?.[0]?.situation || null;
+  if (!sit && plays.length === 0) {
+    return `<div class="empty" style="padding:16px 0;">Diamond & pitch tracker will appear once the game begins.</div>`;
+  }
+  const lastPlay = plays[plays.length - 1] || null;
+  const balls = Number(sit?.balls ?? lastPlay?.resultCount?.balls ?? 0);
+  const strikes = Number(sit?.strikes ?? lastPlay?.resultCount?.strikes ?? 0);
+  const outs = Number(sit?.outs ?? lastPlay?.outs ?? 0);
+  const on1 = Boolean(sit?.onFirst);
+  const on2 = Boolean(sit?.onSecond);
+  const on3 = Boolean(sit?.onThird);
+  const batter = sit?.batter?.athlete?.shortName || sit?.batter?.athlete?.displayName || "";
+  const pitcher = sit?.pitcher?.athlete?.shortName || sit?.pitcher?.athlete?.displayName || "";
+  const statusText = data.header?.competitions?.[0]?.status?.type?.shortDetail || "";
+
+  const makeDots = (count, max, cls) => Array.from({ length: max }, (_, i) =>
+    `<span class="bso-dot ${i < count ? cls : ""}"></span>`
+  ).join("");
+
+  return `
+    <div class="field-card">
+      <div class="field-header">
+        <span class="field-poss">⚾ Live Diamond</span>
+        <span class="field-situation">${escapeHtml(statusText)}</span>
+      </div>
+      ${(batter || pitcher) ? `
+        <div class="mlb-matchup">
+          ${batter ? `<span><strong>AB</strong>${escapeHtml(batter)}</span>` : ""}
+          ${pitcher ? `<span><strong>P</strong>${escapeHtml(pitcher)}</span>` : ""}
+        </div>
+      ` : ""}
+      <div class="mlb-grid">
+        <div class="field-svg-wrap" style="margin:0;">
+          <svg viewBox="0 0 120 96" xmlns="http://www.w3.org/2000/svg">
+            <rect x="0" y="0" width="120" height="96" rx="8" fill="#1e5631" />
+            <path d="M 60 88 L 12 40 A 68 68 0 0 1 108 40 Z" fill="#276e3f" />
+            <polygon points="60,82 94,48 60,18 26,48" fill="#9c734b" opacity="0.88" />
+            <polygon points="60,72 82,50 60,30 38,50" fill="#276e3f" />
+            <circle cx="60" cy="52" r="4" fill="#b0855b" />
+            <rect x="55" y="15" width="10" height="10" transform="rotate(45 60 20)" fill="${on2 ? "#ffd60a" : "#ffffff"}" fill-opacity="${on2 ? "1" : "0.35"}" stroke="#ffffff" stroke-width="1" />
+            <rect x="87" y="45" width="10" height="10" transform="rotate(45 92 50)" fill="${on1 ? "#ffd60a" : "#ffffff"}" fill-opacity="${on1 ? "1" : "0.35"}" stroke="#ffffff" stroke-width="1" />
+            <rect x="23" y="45" width="10" height="10" transform="rotate(45 28 50)" fill="${on3 ? "#ffd60a" : "#ffffff"}" fill-opacity="${on3 ? "1" : "0.35"}" stroke="#ffffff" stroke-width="1" />
+            <polygon points="56,79 64,79 64,83 60,86 56,83" fill="#ffffff" />
+          </svg>
+        </div>
+        <div class="mlb-count-box">
+          <div class="bso-row"><span class="bso-lbl">B</span><div class="bso-dots">${makeDots(balls, 3, "ball")}</div></div>
+          <div class="bso-row"><span class="bso-lbl">S</span><div class="bso-dots">${makeDots(strikes, 2, "strike")}</div></div>
+          <div class="bso-row"><span class="bso-lbl">O</span><div class="bso-dots">${makeDots(outs, 2, "out")}</div></div>
+        </div>
+      </div>
+      ${renderLastPlayBox(lastPlay)}
+      ${renderWinProbBarHtml(data)}
+    </div>
+  `;
+}
+
+/* NHL: Ice Rink Shot & Goal Tracker */
+function renderRinkHtml(data) {
+  const plays = data.plays || [];
+  if (plays.length === 0) {
+    return `<div class="empty" style="padding:16px 0;">Ice rink tracker will appear once the puck drops.</div>`;
+  }
+  const t = getHeaderTeams(data);
+  const lastPlay = plays[plays.length - 1];
+  const validCoord = (c) => c && typeof c.x === "number" && typeof c.y === "number" && Math.abs(c.x) <= 105 && Math.abs(c.y) <= 50;
+
+  const events = plays
+    .filter(p => (p.scoringPlay || /shot|goal|save/i.test(p.type?.text || p.text || "")) && validCoord(p.coordinate))
+    .slice(-18);
+
+  const dotsSvg = events.map((p, i) => {
+    const isLast = i === events.length - 1;
+    const isGoal = Boolean(p.scoringPlay);
+    const isAway = String(p.team?.id || "") === t.awayId;
+    const color = isAway ? t.awayColor : t.homeColor;
+    const cx = Math.max(5, Math.min(115, ((p.coordinate.x + 100) / 200) * 120));
+    const cy = Math.max(5, Math.min(47, ((42.5 - p.coordinate.y) / 85) * 52));
+    if (isGoal) {
+      return `<circle cx="${cx}" cy="${cy}" r="4.2" fill="${escapeHtml(color)}" stroke="#ffd60a" stroke-width="1.4" />`;
+    }
+    return `<circle cx="${cx}" cy="${cy}" r="${isLast ? 3 : 2.2}" fill="${escapeHtml(color)}" fill-opacity="0.85" stroke="${isLast ? "#ffffff" : "none"}" stroke-width="0.9" />`;
+  }).join("");
+
+  const statusText = data.header?.competitions?.[0]?.status?.type?.shortDetail || "";
+
+  return `
+    <div class="field-card">
+      <div class="field-header">
+        <span class="field-poss">🏒 Ice Shot Map</span>
+        <span class="field-situation">${escapeHtml(statusText)}</span>
+      </div>
+      <div class="field-svg-wrap">
+        <svg viewBox="0 0 120 52" xmlns="http://www.w3.org/2000/svg">
+          <rect x="1" y="1" width="118" height="50" rx="14" fill="#d9ecfa" stroke="#ffffff" stroke-width="1.2" />
+          <line x1="11" y1="2" x2="11" y2="50" stroke="#cc2936" stroke-width="0.7" opacity="0.7" />
+          <line x1="109" y1="2" x2="109" y2="50" stroke="#cc2936" stroke-width="0.7" opacity="0.7" />
+          <line x1="42" y1="1.5" x2="42" y2="50.5" stroke="#1d4ed8" stroke-width="1.3" opacity="0.75" />
+          <line x1="78" y1="1.5" x2="78" y2="50.5" stroke="#1d4ed8" stroke-width="1.3" opacity="0.75" />
+          <line x1="60" y1="1.5" x2="60" y2="50.5" stroke="#cc2936" stroke-width="1.3" opacity="0.8" />
+          <circle cx="60" cy="26" r="8" fill="none" stroke="#1d4ed8" stroke-width="0.7" opacity="0.65" />
+          <circle cx="24" cy="14" r="6.5" fill="none" stroke="#cc2936" stroke-width="0.6" opacity="0.55" />
+          <circle cx="24" cy="38" r="6.5" fill="none" stroke="#cc2936" stroke-width="0.6" opacity="0.55" />
+          <circle cx="96" cy="14" r="6.5" fill="none" stroke="#cc2936" stroke-width="0.6" opacity="0.55" />
+          <circle cx="96" cy="38" r="6.5" fill="none" stroke="#cc2936" stroke-width="0.6" opacity="0.55" />
+          <path d="M 11 21 A 5 5 0 0 1 11 31" fill="#60a5fa" fill-opacity="0.45" stroke="#cc2936" stroke-width="0.6" />
+          <path d="M 109 21 A 5 5 0 0 0 109 31" fill="#60a5fa" fill-opacity="0.45" stroke="#cc2936" stroke-width="0.6" />
+          ${dotsSvg}
+        </svg>
+      </div>
+      <div class="tracker-legend">
+        <span><svg width="10" height="10"><circle cx="5" cy="5" r="4" fill="${escapeHtml(t.awayColor)}" /></svg> ${escapeHtml(t.awayAbbr)}</span>
+        <span><svg width="10" height="10"><circle cx="5" cy="5" r="4" fill="${escapeHtml(t.homeColor)}" /></svg> ${escapeHtml(t.homeAbbr)}</span>
+        <span>🟡 Ring = Goal</span>
+      </div>
+      ${renderLastPlayBox(lastPlay)}
+    </div>
+  `;
+}
+
+/* EPL / UCL: Soccer Pitch + 90-Minute Match Timeline */
+function renderSoccerPitchHtml(data) {
+  const keyEvents = data.keyEvents || [];
+  const commentary = data.commentary || [];
+  const latest = keyEvents[keyEvents.length - 1] || commentary[0] || null;
+  const statusText = data.header?.competitions?.[0]?.status?.type?.shortDetail || "";
+  const t = getHeaderTeams(data);
+
+  const parseMin = (ev) => {
+    const raw = String(ev?.clock?.displayValue || ev?.time?.displayValue || "");
+    const m = raw.match(/\d+/);
+    return m ? Math.min(95, Number(m[0])) : null;
+  };
+
+  const markersHtml = keyEvents.map(ev => {
+    const min = parseMin(ev);
+    if (min === null) return "";
+    const txt = `${ev.type?.text || ""} ${ev.text || ""}`.toLowerCase();
+    let icon = "";
+    if (ev.scoringPlay || txt.includes("goal")) icon = "⚽";
+    else if (txt.includes("red card")) icon = "🟥";
+    else if (txt.includes("yellow card")) icon = "🟨";
+    if (!icon) return "";
+    const pct = Math.max(3, Math.min(97, (min / 95) * 100));
+    return `<span class="soccer-tl-marker" style="left:${pct}%;" title="${escapeHtml(`${min}' ${ev.text || ""}`)}">${icon}</span>`;
+  }).filter(Boolean).join("");
+
+  return `
+    <div class="field-card">
+      <div class="field-header">
+        <span class="field-poss">⚽ Match Pitch & Timeline</span>
+        <span class="field-situation">${escapeHtml(statusText)}</span>
+      </div>
+      <div class="field-svg-wrap">
+        <svg viewBox="0 0 120 50" xmlns="http://www.w3.org/2000/svg">
+          <rect x="0" y="0" width="120" height="50" rx="6" fill="#246b35" />
+          <rect x="20" y="0" width="20" height="50" fill="#2c7d3f" />
+          <rect x="60" y="0" width="20" height="50" fill="#2c7d3f" />
+          <rect x="100" y="0" width="20" height="50" fill="#2c7d3f" />
+          <rect x="4" y="4" width="112" height="42" fill="none" stroke="rgba(255,255,255,0.85)" stroke-width="0.7" />
+          <line x1="60" y1="4" x2="60" y2="46" stroke="rgba(255,255,255,0.85)" stroke-width="0.7" />
+          <circle cx="60" cy="25" r="8" fill="none" stroke="rgba(255,255,255,0.85)" stroke-width="0.7" />
+          <rect x="4" y="13" width="14" height="24" fill="none" stroke="rgba(255,255,255,0.85)" stroke-width="0.7" />
+          <rect x="102" y="13" width="14" height="24" fill="none" stroke="rgba(255,255,255,0.85)" stroke-width="0.7" />
+          <text x="12" y="26" fill="rgba(255,255,255,0.75)" font-size="4.5" font-weight="800" text-anchor="middle">${escapeHtml(t.awayAbbr)}</text>
+          <text x="108" y="26" fill="rgba(255,255,255,0.75)" font-size="4.5" font-weight="800" text-anchor="middle">${escapeHtml(t.homeAbbr)}</text>
+        </svg>
+      </div>
+      <div class="soccer-tl-wrap">
+        <div class="soccer-tl-track">
+          <div class="soccer-tl-line"></div>
+          ${markersHtml}
+        </div>
+        <div class="soccer-tl-ticks"><span>0'</span><span>HT</span><span>90'+</span></div>
+      </div>
+      ${latest ? renderLastPlayBox(latest, "Latest Event") : `<div class="empty" style="padding:10px 0;">Match events will appear once kickoff begins.</div>`}
+    </div>
+  `;
+}
+
+/* IPL: Cricket Pitch + Current Over Ball-by-Ball Strip */
+function renderCricketTrackerHtml(data) {
+  const plays = data.plays || data.commentary || [];
+  const statusText = data.header?.competitions?.[0]?.status?.type?.shortDetail || "";
+  const recentBalls = plays.slice(-6);
+
+  const classifyBall = (p) => {
+    const txt = `${p.shortText || ""} ${p.text || ""} ${p.type?.text || ""}`.toLowerCase();
+    if (txt.includes("out") || txt.includes("wicket") || txt.includes("bowled") || txt.includes("caught") || txt.includes("lbw")) return { label: "W", cls: "b-wicket" };
+    if (/\b6\b|six/.test(txt)) return { label: "6", cls: "b-six" };
+    if (/\b4\b|four/.test(txt)) return { label: "4", cls: "b-four" };
+    if (txt.includes("wide")) return { label: "Wd", cls: "b-extra" };
+    if (txt.includes("no ball")) return { label: "Nb", cls: "b-extra" };
+    const runs = txt.match(/\b([1-3])\s*run/);
+    if (runs) return { label: runs[1], cls: "" };
+    return { label: "0", cls: "b-dot" };
+  };
+
+  const ballsHtml = recentBalls.length > 0
+    ? `<div class="cricket-balls">${recentBalls.map(p => {
+        const b = classifyBall(p);
+        return `<span class="cricket-ball ${b.cls}">${escapeHtml(b.label)}</span>`;
+      }).join("")}</div>`
+    : `<div class="empty" style="padding:10px 0;">Ball-by-ball over tracker will appear once play starts.</div>`;
+
+  const lastBall = plays[plays.length - 1] || null;
+
+  return `
+    <div class="field-card">
+      <div class="field-header">
+        <span class="field-poss">🏏 Over Tracker</span>
+        <span class="field-situation">${escapeHtml(statusText)}</span>
+      </div>
+      <div class="field-svg-wrap">
+        <svg viewBox="0 0 120 34" xmlns="http://www.w3.org/2000/svg">
+          <rect x="0" y="0" width="120" height="34" rx="17" fill="#246b35" />
+          <rect x="30" y="10" width="60" height="14" rx="3" fill="#c9a87c" stroke="#ffffff" stroke-width="0.6" />
+          <line x1="37" y1="10" x2="37" y2="24" stroke="#ffffff" stroke-width="0.8" />
+          <line x1="83" y1="10" x2="83" y2="24" stroke="#ffffff" stroke-width="0.8" />
+          <circle cx="34" cy="17" r="1.4" fill="#ffd60a" />
+          <circle cx="86" cy="17" r="1.4" fill="#ffd60a" />
+        </svg>
+      </div>
+      ${ballsHtml}
+      ${lastBall ? renderLastPlayBox(lastBall, "Last Ball") : ""}
+    </div>
+  `;
+}
+
+function renderSportTrackerHtml(data, leaguePath) {
+  if (leaguePath === "football/nfl" || leaguePath === "football/college-football") return renderFieldHtml(data);
+  if (leaguePath === "basketball/nba" || leaguePath === "basketball/mens-college-basketball") return renderCourtHtml(data);
+  if (leaguePath === "baseball/mlb") return renderDiamondHtml(data);
+  if (leaguePath === "hockey/nhl") return renderRinkHtml(data);
+  if (leaguePath.startsWith("soccer/")) return renderSoccerPitchHtml(data);
+  if (leaguePath.startsWith("cricket/")) return renderCricketTrackerHtml(data);
+  return renderFieldHtml(data);
 }
 
 /* ---------- PLAYS TAB: ALL DRIVES & SCORING PLAYS (DEDUPLICATED LIVE DRIVE) ---------- */
@@ -2438,24 +2808,25 @@ function renderHighlightsHtml(data, leaguePath) {
 }
 
 /* ---------- BOX SCORE DRAWER ---------- */
-function renderBoxScoreHtml(data, leaguePath, activeSubtab = "stats", activePlayerTeam = "0", activePlaysMode = "drives", eventId = "") {
-  const isFootball = leaguePath === "football/nfl" || leaguePath === "football/college-football";
+function renderBoxScoreHtml(data, leaguePath, activeSubtab = "tracker", activePlayerTeam = "0", activePlaysMode = "drives", eventId = "") {
   const teams = data.boxscore?.teams || [];
   const awayTeam = teams[0];
   const homeTeam = teams[1];
   const cacheKey = eventId ? `${leaguePath}:${eventId}` : "";
+  const trackerLabel = getTrackerLabel(leaguePath);
+  const tab = activeSubtab === "field" ? "tracker" : activeSubtab;
 
   let body = "";
 
-  if (activeSubtab === "field" && isFootball) {
-    body = renderFieldHtml(data);
-  } else if (activeSubtab === "recap") {
+  if (tab === "tracker") {
+    body = renderSportTrackerHtml(data, leaguePath);
+  } else if (tab === "recap") {
     body = renderRecapHtml(data, cacheKey);
-  } else if (activeSubtab === "players") {
+  } else if (tab === "players") {
     body = renderPlayersHtml(data, activePlayerTeam, leaguePath);
-  } else if (activeSubtab === "highlights") {
+  } else if (tab === "highlights") {
     body = renderHighlightsHtml(data, leaguePath);
-  } else if (activeSubtab === "stats") {
+  } else if (tab === "stats") {
     if (awayTeam && homeTeam && awayTeam.statistics?.length) {
       const homeStatMap = Object.fromEntries((homeTeam.statistics || []).map(s => [s.name || s.label, s.displayValue]));
       const rows = awayTeam.statistics.slice(0, 12).map(s => `
@@ -2478,23 +2849,14 @@ function renderBoxScoreHtml(data, leaguePath, activeSubtab = "stats", activePlay
     body = renderPlaysHtml(data, leaguePath, activePlaysMode);
   }
 
-  const leadingTabs = isFootball
-    ? `
-      <button type="button" onclick="event.stopPropagation(); window.__switchBoxTab(this, 'field')" class="${activeSubtab === "field" ? "active" : ""}">Field</button>
-      <button type="button" onclick="event.stopPropagation(); window.__switchBoxTab(this, 'plays')" class="${activeSubtab === "plays" ? "active" : ""}">Plays</button>
-      <button type="button" onclick="event.stopPropagation(); window.__switchBoxTab(this, 'players')" class="${activeSubtab === "players" ? "active" : ""}">Players</button>
-    `
-    : `
-      <button type="button" onclick="event.stopPropagation(); window.__switchBoxTab(this, 'players')" class="${activeSubtab === "players" ? "active" : ""}">Players</button>
-      <button type="button" onclick="event.stopPropagation(); window.__switchBoxTab(this, 'plays')" class="${activeSubtab === "plays" ? "active" : ""}">Plays</button>
-    `;
-
   return `
     <div class="box-subtabs">
-      ${leadingTabs}
-      <button type="button" onclick="event.stopPropagation(); window.__switchBoxTab(this, 'stats')" class="${activeSubtab === "stats" ? "active" : ""}">Team</button>
-      <button type="button" onclick="event.stopPropagation(); window.__switchBoxTab(this, 'recap')" class="${activeSubtab === "recap" ? "active" : ""}">Recap</button>
-      <button type="button" onclick="event.stopPropagation(); window.__switchBoxTab(this, 'highlights')" class="${activeSubtab === "highlights" ? "active" : ""}">𝕏 Clips</button>
+      <button type="button" onclick="event.stopPropagation(); window.__switchBoxTab(this, 'tracker')" class="${tab === "tracker" ? "active" : ""}">${escapeHtml(trackerLabel)}</button>
+      <button type="button" onclick="event.stopPropagation(); window.__switchBoxTab(this, 'plays')" class="${tab === "plays" ? "active" : ""}">Plays</button>
+      <button type="button" onclick="event.stopPropagation(); window.__switchBoxTab(this, 'players')" class="${tab === "players" ? "active" : ""}">Players</button>
+      <button type="button" onclick="event.stopPropagation(); window.__switchBoxTab(this, 'stats')" class="${tab === "stats" ? "active" : ""}">Team</button>
+      <button type="button" onclick="event.stopPropagation(); window.__switchBoxTab(this, 'recap')" class="${tab === "recap" ? "active" : ""}">Recap</button>
+      <button type="button" onclick="event.stopPropagation(); window.__switchBoxTab(this, 'highlights')" class="${tab === "highlights" ? "active" : ""}">𝕏 Clips</button>
     </div>
     <div class="box-body">${body}</div>
   `;
@@ -2521,9 +2883,8 @@ async function toggleBoxScore(cardEl) {
   }
 
   drawer.classList.add("open");
-  const isFootball = leaguePath === "football/nfl" || leaguePath === "football/college-football";
   const isFinal = cardEl.dataset.state === "post";
-  const defaultTab = isFinal ? "recap" : (isFootball ? "field" : "players");
+  const defaultTab = isFinal ? "recap" : "tracker";
 
   const existing = openDrawers.get(cacheKey) || { tab: defaultTab, playerTeam: "0", playsMode: "drives" };
   openDrawers.set(cacheKey, existing);
