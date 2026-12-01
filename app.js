@@ -496,6 +496,7 @@ const statusFinalBtnEl = document.getElementById("status-final-btn");
 const standingsModeBarEl = document.getElementById("standings-mode-bar");
 const searchInputEl = document.getElementById("search-input");
 const searchClearEl = document.getElementById("search-clear");
+const searchTeamResultsEl = document.getElementById("search-team-results");
 const refreshBtnEl = document.getElementById("refresh-btn");
 const ptrIndicatorEl = document.getElementById("ptr-indicator");
 
@@ -523,6 +524,7 @@ const recapCache = new Map();
 const espnLeagueNewsCache = new Map();
 const teamScheduleCache = new Map();
 const teamDetailCache = new Map();
+const leagueTeamsCache = new Map();
 const recentScoreboardCache = new Map();
 const standingsCache = new Map();
 const standingsRawCache = new Map();
@@ -533,6 +535,7 @@ const articleBodyCache = new Map();
 const openDrawers = new Map();
 const openLeaderboardRecaps = new Set();
 const selectedF1Sessions = new Map();
+let allTeamsPromise = null;
 
 function escapeHtml(str) {
   return String(str ?? "")
@@ -3510,6 +3513,7 @@ window.__toggleTeamPageFollow = function() {
   if (!activeTeamPage) return;
   toggleFavorite(activeTeamPage.leaguePath, activeTeamPage.teamId, activeTeamPage.name, [activeTeamPage.fullName]);
   updateTeamFollowBtn();
+  renderTeamSearchResults();
 };
 
 window.__openTeamPage = async function(btn) {
@@ -3895,7 +3899,132 @@ async function loadCombinedNews(silent = false) {
   renderNewsList(true);
 }
 
+/* ---------- GLOBAL TEAM DIRECTORY SEARCH (BEYOND SELECTED DATE) ---------- */
+async function fetchLeagueTeams(league) {
+  if (leagueTeamsCache.has(league.path)) return leagueTeamsCache.get(league.path);
+  try {
+    const limit = league.allLabel ? 700 : 500;
+    const res = await fetch(`https://site.api.espn.com/apis/site/v2/sports/${league.path}/teams?limit=${limit}`);
+    if (!res.ok) return [];
+    const data = await res.json();
+    const rawList = data?.sports?.[0]?.leagues?.[0]?.teams || data?.teams || [];
+    const teams = rawList.map(item => {
+      const t = item.team || item;
+      const name = t.shortDisplayName || t.displayName || t.name || "";
+      const fullName = t.displayName || t.name || name;
+      return {
+        id: String(t.id || ""),
+        name,
+        fullName,
+        abbr: t.abbreviation || "",
+        location: t.location || "",
+        nickname: t.nickname || "",
+        logo: t.logos?.[0]?.href || t.logo || "",
+        leaguePath: league.path,
+        leagueLabel: league.label
+      };
+    }).filter(t => t.id && t.name);
+    leagueTeamsCache.set(league.path, teams);
+    return teams;
+  } catch {
+    return [];
+  }
+}
+
+function ensureAllTeamDirectories() {
+  if (allTeamsPromise) return allTeamsPromise;
+  const teamLeagues = LEAGUES.filter(l => l.type === "team");
+  allTeamsPromise = Promise.allSettled(teamLeagues.map(l => fetchLeagueTeams(l)));
+  return allTeamsPromise;
+}
+
+function renderTeamSearchResults() {
+  if (!searchTeamResultsEl) return;
+  const q = searchQuery.trim().toLowerCase();
+  if (q.length < 2) {
+    searchTeamResultsEl.classList.remove("open");
+    searchTeamResultsEl.innerHTML = "";
+    return;
+  }
+
+  const teamLeagues = LEAGUES.filter(l => l.type === "team");
+  const allLoaded = teamLeagues.every(l => leagueTeamsCache.has(l.path));
+
+  if (!allLoaded) {
+    searchTeamResultsEl.classList.add("open");
+    searchTeamResultsEl.innerHTML = `<div class="search-team-status">Searching all teams...</div>`;
+    ensureAllTeamDirectories().then(() => renderTeamSearchResults());
+    return;
+  }
+
+  const matches = [];
+  teamLeagues.forEach(league => {
+    const list = leagueTeamsCache.get(league.path) || [];
+    list.forEach(t => {
+      const hay = `${t.fullName} ${t.name} ${t.abbr} ${t.location} ${t.nickname}`.toLowerCase();
+      if (!hay.includes(q)) return;
+
+      let score = 0;
+      if (t.leaguePath === currentLeague) score += 50;
+      if (t.abbr.toLowerCase() === q) score += 40;
+      if (t.name.toLowerCase().startsWith(q) || t.fullName.toLowerCase().startsWith(q) || t.location.toLowerCase().startsWith(q)) score += 20;
+      if (isFavorited(t.leaguePath, t.id, [t.name, t.fullName, t.abbr])) score += 10;
+
+      matches.push({ ...t, _score: score });
+    });
+  });
+
+  if (matches.length === 0) {
+    searchTeamResultsEl.classList.remove("open");
+    searchTeamResultsEl.innerHTML = "";
+    return;
+  }
+
+  matches.sort((a, b) => b._score - a._score || a.fullName.localeCompare(b.fullName));
+  const top = matches.slice(0, 12);
+
+  searchTeamResultsEl.classList.add("open");
+  searchTeamResultsEl.innerHTML = `
+    <div class="search-team-header">
+      <span>Teams (${matches.length})</span>
+      <span>Tap for full team page</span>
+    </div>
+    ${top.map(t => {
+      const starred = isFavorited(t.leaguePath, t.id, [t.name, t.fullName, t.abbr]);
+      return `
+        <div class="search-team-row">
+          <button
+            type="button"
+            class="star-btn ${starred ? "starred" : ""}"
+            data-league="${escapeHtml(t.leaguePath)}"
+            data-fav-id="${escapeHtml(t.id)}"
+            data-fav-name="${escapeHtml(t.name)}"
+            data-fav-full="${escapeHtml(t.fullName)}"
+            aria-label="Pin ${escapeHtml(t.fullName)}"
+          >${starred ? "★" : "☆"}</button>
+          <button
+            type="button"
+            class="search-team-btn"
+            data-league="${escapeHtml(t.leaguePath)}"
+            data-team-id="${escapeHtml(t.id)}"
+            data-team-name="${escapeHtml(t.name)}"
+            data-team-full="${escapeHtml(t.fullName)}"
+            data-team-logo="${escapeHtml(t.logo)}"
+            onclick="window.__openTeamPage(this)"
+          >
+            ${t.logo ? `<img src="${escapeHtml(t.logo)}" alt="" loading="lazy" />` : ""}
+            <span class="search-team-name">${escapeHtml(t.fullName)}</span>
+            ${t.abbr ? `<span class="search-team-abbr">${escapeHtml(t.abbr)}</span>` : ""}
+          </button>
+          <span class="league-pill">${escapeHtml(t.leagueLabel)}</span>
+        </div>
+      `;
+    }).join("")}
+  `;
+}
+
 function applySearchToCurrentView() {
+  renderTeamSearchResults();
   if (currentLeague === "live-all") {
     renderAllLiveScoreboard();
   } else if (currentView === "scores") {
@@ -4020,6 +4149,19 @@ searchClearEl.addEventListener("click", () => {
   applySearchToCurrentView();
 });
 
+searchTeamResultsEl.addEventListener("click", (e) => {
+  const starBtn = e.target.closest(".star-btn");
+  if (!starBtn) return;
+  e.stopPropagation();
+  toggleFavorite(
+    starBtn.dataset.league,
+    starBtn.dataset.favId || null,
+    starBtn.dataset.favName,
+    [starBtn.dataset.favFull]
+  );
+  renderTeamSearchResults();
+});
+
 leagueButtonsEl.addEventListener("click", (e) => {
   if (suppressLeagueClick) return;
   const btn = e.target.closest("button");
@@ -4033,6 +4175,7 @@ leagueButtonsEl.addEventListener("click", (e) => {
   lastEvents = [];
   lastRefreshAt = Date.now();
   loadCurrentView(false);
+  if (searchQuery.length >= 2) renderTeamSearchResults();
 });
 
 resetOrderBtnEl.addEventListener("click", () => resetLeagueOrder());
