@@ -3221,7 +3221,7 @@ function renderCurrentScoreboard() {
   hydrateAllOpenSlots();
 }
 
-/* ---------- MY TEAMS: LATEST RESULT OR LIVE GAME PER STARRED TEAM ---------- */
+/* ---------- MY TEAMS: LIVE -> GAME DAY UPCOMING -> LATEST RESULT ---------- */
 function eventMatchesFav(event, fav) {
   const comps = event?.competitions?.[0]?.competitors || [];
   return comps.some(c => matchesFav(fav, c?.team?.id, [
@@ -3229,17 +3229,32 @@ function eventMatchesFav(event, fav) {
   ]));
 }
 
+function isEventToday(ev) {
+  if (!ev?.date) return false;
+  const dt = new Date(ev.date);
+  return !Number.isNaN(dt.getTime()) && formatLocalDateKey(dt) === formatLocalDateKey(new Date());
+}
+
 function pickBestEventForTeam(events) {
   if (!events || events.length === 0) return null;
 
+  // 1. Live game right now
   const liveEvents = events.filter(ev => getEventState(ev) === "in");
   if (liveEvents.length > 0) return liveEvents[0];
 
+  // 2. Upcoming game scheduled for today
+  const upcomingToday = events
+    .filter(ev => getEventState(ev) === "pre" && isEventToday(ev))
+    .sort((a, b) => new Date(a.date || 0) - new Date(b.date || 0));
+  if (upcomingToday.length > 0) return upcomingToday[0];
+
+  // 3. Most recent completed game
   const postEvents = events
     .filter(ev => getEventState(ev) === "post")
     .sort((a, b) => new Date(b.date || 0) - new Date(a.date || 0));
   if (postEvents.length > 0) return postEvents[0];
 
+  // 4. Fallback: next upcoming game if no completed games exist
   const preEvents = events
     .filter(ev => getEventState(ev) === "pre")
     .sort((a, b) => new Date(a.date || 0) - new Date(b.date || 0));
@@ -3309,8 +3324,13 @@ function renderCombinedScoreboard() {
   updateStatusCounts(matchedCards);
   const filtered = filterCardsByStatus(matchedCards);
 
-  const myTeamsPriority = (st) => (st === "in" ? 0 : st === "post" ? 1 : 2);
-  filtered.sort((a, b) => myTeamsPriority(a.state) - myTeamsPriority(b.state) || b.eventTime - a.eventTime);
+  const myTeamsPriority = (st) => (st === "in" ? 0 : st === "pre" ? 1 : 2);
+  filtered.sort((a, b) => {
+    const pDiff = myTeamsPriority(a.state) - myTeamsPriority(b.state);
+    if (pDiff !== 0) return pDiff;
+    if (a.state === "pre") return a.eventTime - b.eventTime;
+    return b.eventTime - a.eventTime;
+  });
 
   if (filtered.length === 0) {
     const msg = statusFilter === "live"
@@ -3383,7 +3403,15 @@ async function loadCombinedScores(silent = false) {
         return;
       }
 
-      const finishedToday = todayMatches.find(ev => getEventState(ev) === "post");
+      const upcomingToday = todayMatches
+        .filter(ev => getEventState(ev) === "pre" && isEventToday(ev))
+        .sort((a, b) => new Date(a.date || 0) - new Date(b.date || 0))[0];
+      if (upcomingToday) {
+        addUniqueEvent(league, upcomingToday);
+        return;
+      }
+
+      const finishedToday = todayMatches.find(ev => getEventState(ev) === "post" && isEventToday(ev));
       if (finishedToday) {
         addUniqueEvent(league, finishedToday);
         return;
