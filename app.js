@@ -2212,59 +2212,147 @@ function renderLastPlayBox(play, fallbackLabel = "Last Play") {
   `;
 }
 
-/* NBA / CBB: Hardwood Half-Court Shot Chart */
+/* NBA / CBB: ESPN GameCast Full-Court Live Tracker */
 function renderCourtHtml(data) {
   const plays = data.plays || [];
   if (plays.length === 0) {
-    return `<div class="empty" style="padding:16px 0;">Court & shot tracker will appear once the game tips off.</div>`;
+    return `<div class="empty" style="padding:16px 0;">Live court tracker will appear once the game tips off.</div>`;
   }
   const t = getHeaderTeams(data);
   const lastPlay = plays[plays.length - 1];
   const validCoord = (c) => c && typeof c.x === "number" && typeof c.y === "number" && Math.abs(c.x) < 1000 && Math.abs(c.y) < 1000;
 
-  const shots = plays
-    .filter(p => p.shootingPlay && validCoord(p.coordinate))
-    .slice(-14);
+  // Map ESPN half-court coords (x: 0..50 width, y: 0..47 from basket) onto a full 120x64 horizontal court.
+  // Away attacks Right hoop (111, 32); Home attacks Left hoop (9, 32).
+  const mapCourtPoint = (coord, isAway) => {
+    const distFromRim = Math.min(47, Math.max(0, Math.abs(coord.y)));
+    const lat = Math.min(50, Math.max(0, coord.x));
+    if (isAway) {
+      return {
+        x: Math.max(60, Math.min(114, 111 - (distFromRim / 47) * 51)),
+        y: Math.max(5, Math.min(59, 4 + (lat / 50) * 56))
+      };
+    }
+    return {
+      x: Math.max(6, Math.min(60, 9 + (distFromRim / 47) * 51)),
+      y: Math.max(5, Math.min(59, 60 - (lat / 50) * 56))
+    };
+  };
 
-  const dotsSvg = shots.map((p, i) => {
-    const isLast = i === shots.length - 1;
+  const recentShots = plays.filter(p => p.shootingPlay && validCoord(p.coordinate)).slice(-10);
+  const lastIsAway = String(lastPlay?.team?.id || "") === t.awayId;
+  const possAbbr = lastIsAway ? t.awayAbbr : t.homeAbbr;
+  const possColor = lastIsAway ? t.awayColor : t.homeColor;
+
+  const lpText = `${lastPlay?.type?.text || ""} ${lastPlay?.text || ""}`.toLowerCase();
+  let actionLabel = "LIVE";
+  let actionCls = "info";
+  if (lastPlay?.scoringPlay) {
+    actionLabel = Number(lastPlay.scoreValue) === 3 ? "3-PT MAKE" : (lpText.includes("free throw") ? "FT MAKE" : "MAKE");
+    actionCls = "make";
+  } else if (lastPlay?.shootingPlay) {
+    actionLabel = "MISS";
+    actionCls = "miss";
+  } else if (lpText.includes("rebound")) {
+    actionLabel = "REBOUND";
+  } else if (lpText.includes("turnover") || lpText.includes("steal")) {
+    actionLabel = "TURNOVER";
+  } else if (lpText.includes("foul")) {
+    actionLabel = "FOUL";
+  } else if (lpText.includes("timeout")) {
+    actionLabel = "TIMEOUT";
+  }
+
+  const historyDotsSvg = recentShots.map(p => {
+    if (p === lastPlay) return "";
     const isAway = String(p.team?.id || "") === t.awayId;
     const color = isAway ? t.awayColor : t.homeColor;
-    const cx = Math.max(4, Math.min(96, (p.coordinate.x / 50) * 100));
-    const cy = Math.max(6, Math.min(62, 6 + (Math.min(47, Math.abs(p.coordinate.y)) / 47) * 56));
-    const made = Boolean(p.scoringPlay);
-    const halo = isLast ? `<circle cx="${cx}" cy="${cy}" r="5.2" fill="none" stroke="#ffd60a" stroke-width="1.1" />` : "";
-    if (made) {
-      return `${halo}<circle cx="${cx}" cy="${cy}" r="${isLast ? 3.2 : 2.5}" fill="${escapeHtml(color)}" stroke="#ffffff" stroke-width="0.7" />`;
-    }
-    return `${halo}<circle cx="${cx}" cy="${cy}" r="${isLast ? 3 : 2.3}" fill="rgba(0,0,0,0.55)" stroke="${escapeHtml(color)}" stroke-width="1.2" />`;
+    const pt = mapCourtPoint(p.coordinate, isAway);
+    return p.scoringPlay
+      ? `<circle cx="${pt.x}" cy="${pt.y}" r="1.8" fill="${escapeHtml(color)}" fill-opacity="0.45" />`
+      : `<circle cx="${pt.x}" cy="${pt.y}" r="1.6" fill="none" stroke="${escapeHtml(color)}" stroke-opacity="0.4" stroke-width="0.7" />`;
   }).join("");
+
+  let activeSvg = "";
+  const activePlayWithCoord = validCoord(lastPlay?.coordinate)
+    ? lastPlay
+    : (recentShots.length > 0 ? recentShots[recentShots.length - 1] : null);
+
+  if (activePlayWithCoord && validCoord(activePlayWithCoord.coordinate)) {
+    const isAway = String(activePlayWithCoord.team?.id || "") === t.awayId;
+    const color = isAway ? t.awayColor : t.homeColor;
+    const pt = mapCourtPoint(activePlayWithCoord.coordinate, isAway);
+    const hoopX = isAway ? 111 : 9;
+    const hoopY = 32;
+
+    if (activePlayWithCoord.shootingPlay) {
+      const midX = (pt.x + hoopX) / 2;
+      const midY = Math.min(pt.y, hoopY) - 10;
+      const made = Boolean(activePlayWithCoord.scoringPlay);
+      const outcomeColor = made ? "#30d158" : "#ff453a";
+      activeSvg = `
+        <path class="tracker-shot-arc" d="M ${pt.x} ${pt.y} Q ${midX} ${midY} ${hoopX} ${hoopY}" fill="none" stroke="${outcomeColor}" stroke-width="1.3" stroke-linecap="round" />
+        <circle class="tracker-pulse" cx="${pt.x}" cy="${pt.y}" r="4.4" fill="${escapeHtml(color)}" fill-opacity="0.32" />
+        <circle cx="${pt.x}" cy="${pt.y}" r="2.7" fill="${escapeHtml(color)}" stroke="#ffffff" stroke-width="0.8" />
+        ${made
+          ? `<circle class="tracker-pulse" cx="${hoopX}" cy="${hoopY}" r="4.2" fill="none" stroke="#30d158" stroke-width="1.3" />`
+          : `<g stroke="#ff453a" stroke-width="1.2" stroke-linecap="round"><line x1="${hoopX - 2.3}" y1="${hoopY - 2.3}" x2="${hoopX + 2.3}" y2="${hoopY + 2.3}" /><line x1="${hoopX + 2.3}" y1="${hoopY - 2.3}" x2="${hoopX - 2.3}" y2="${hoopY + 2.3}" /></g>`
+        }
+      `;
+    } else {
+      activeSvg = `
+        <circle class="tracker-pulse" cx="${pt.x}" cy="${pt.y}" r="4.6" fill="${escapeHtml(color)}" fill-opacity="0.35" />
+        <circle cx="${pt.x}" cy="${pt.y}" r="2.8" fill="#ff7a00" stroke="#ffffff" stroke-width="0.8" />
+      `;
+    }
+  } else {
+    const bx = lastIsAway ? 86 : 34;
+    activeSvg = `
+      <circle class="tracker-pulse" cx="${bx}" cy="32" r="5" fill="${escapeHtml(possColor)}" fill-opacity="0.35" />
+      <circle cx="${bx}" cy="32" r="2.8" fill="#ff7a00" stroke="#ffffff" stroke-width="0.8" />
+    `;
+  }
 
   const statusText = data.header?.competitions?.[0]?.status?.type?.shortDetail || "";
 
   return `
     <div class="field-card">
       <div class="field-header">
-        <span class="field-poss">🏀 Shot Chart (Last ${shots.length} Shots)</span>
+        <span class="field-poss">
+          <span class="field-poss-dot" style="background:${escapeHtml(possColor)};"></span>
+          ${escapeHtml(possAbbr)} Ball
+          <span class="tracker-action-pill ${actionCls}">${escapeHtml(actionLabel)}</span>
+        </span>
         <span class="field-situation">${escapeHtml(statusText)}</span>
       </div>
       <div class="field-svg-wrap">
-        <svg viewBox="0 0 100 66" xmlns="http://www.w3.org/2000/svg">
-          <rect x="0" y="0" width="100" height="66" rx="4" fill="#c4945a" />
-          <rect x="2" y="2" width="96" height="62" fill="none" stroke="rgba(255,255,255,0.8)" stroke-width="0.8" />
-          <rect x="34" y="2" width="32" height="26" fill="rgba(0,0,0,0.16)" stroke="rgba(255,255,255,0.85)" stroke-width="0.8" />
-          <circle cx="50" cy="28" r="10" fill="none" stroke="rgba(255,255,255,0.85)" stroke-width="0.7" />
-          <path d="M 8 2 L 8 18 A 42 42 0 0 0 92 18 L 92 2" fill="none" stroke="rgba(255,255,255,0.85)" stroke-width="0.8" />
-          <line x1="44" y1="6" x2="56" y2="6" stroke="#ffffff" stroke-width="1.1" />
-          <circle cx="50" cy="8.5" r="1.8" fill="none" stroke="#ff5700" stroke-width="0.9" />
-          ${dotsSvg}
+        <svg viewBox="0 0 120 64" xmlns="http://www.w3.org/2000/svg">
+          <rect x="0" y="0" width="120" height="64" rx="4" fill="#c7975c" />
+          <rect x="${lastIsAway ? 60 : 3}" y="3" width="57" height="58" fill="${escapeHtml(possColor)}" fill-opacity="0.14" />
+          <rect x="3" y="3" width="114" height="58" fill="none" stroke="rgba(255,255,255,0.88)" stroke-width="0.8" />
+          <line x1="60" y1="3" x2="60" y2="61" stroke="rgba(255,255,255,0.85)" stroke-width="0.7" />
+          <circle cx="60" cy="32" r="8" fill="none" stroke="rgba(255,255,255,0.85)" stroke-width="0.7" />
+          <rect x="3" y="21" width="19" height="22" fill="${escapeHtml(t.awayColor)}" fill-opacity="0.55" stroke="rgba(255,255,255,0.85)" stroke-width="0.7" />
+          <circle cx="22" cy="32" r="7" fill="none" stroke="rgba(255,255,255,0.8)" stroke-width="0.65" />
+          <path d="M 3 8 L 12 8 A 24 24 0 0 1 12 56 L 3 56" fill="none" stroke="rgba(255,255,255,0.85)" stroke-width="0.75" />
+          <line x1="6.5" y1="28" x2="6.5" y2="36" stroke="#ffffff" stroke-width="1" />
+          <circle cx="9" cy="32" r="1.5" fill="none" stroke="#ff5700" stroke-width="0.8" />
+          <rect x="98" y="21" width="19" height="22" fill="${escapeHtml(t.homeColor)}" fill-opacity="0.55" stroke="rgba(255,255,255,0.85)" stroke-width="0.7" />
+          <circle cx="98" cy="32" r="7" fill="none" stroke="rgba(255,255,255,0.8)" stroke-width="0.65" />
+          <path d="M 117 8 L 108 8 A 24 24 0 0 0 108 56 L 117 56" fill="none" stroke="rgba(255,255,255,0.85)" stroke-width="0.75" />
+          <line x1="113.5" y1="28" x2="113.5" y2="36" stroke="#ffffff" stroke-width="1" />
+          <circle cx="111" cy="32" r="1.5" fill="none" stroke="#ff5700" stroke-width="0.8" />
+          <text x="12.5" y="33.5" fill="rgba(255,255,255,0.85)" font-size="4.2" font-weight="800" text-anchor="middle">${escapeHtml(t.awayAbbr)}</text>
+          <text x="107.5" y="33.5" fill="rgba(255,255,255,0.85)" font-size="4.2" font-weight="800" text-anchor="middle">${escapeHtml(t.homeAbbr)}</text>
+          ${historyDotsSvg}
+          ${activeSvg}
         </svg>
       </div>
       <div class="tracker-legend">
-        <span><svg width="10" height="10"><circle cx="5" cy="5" r="4" fill="${escapeHtml(t.awayColor)}" /></svg> ${escapeHtml(t.awayAbbr)}</span>
-        <span><svg width="10" height="10"><circle cx="5" cy="5" r="4" fill="${escapeHtml(t.homeColor)}" /></svg> ${escapeHtml(t.homeAbbr)}</span>
+        <span><svg width="10" height="10"><circle cx="5" cy="5" r="4" fill="${escapeHtml(t.awayColor)}" /></svg> ${escapeHtml(t.awayAbbr)} →</span>
+        <span><svg width="10" height="10"><circle cx="5" cy="5" r="4" fill="${escapeHtml(t.homeColor)}" /></svg> ← ${escapeHtml(t.homeAbbr)}</span>
         <span>● Make</span>
-        <span>○ Miss</span>
+        <span>✕ Miss</span>
       </div>
       ${renderLastPlayBox(lastPlay)}
       ${renderWinProbBarHtml(data)}
@@ -2272,7 +2360,7 @@ function renderCourtHtml(data) {
   `;
 }
 
-/* MLB: Baseball Diamond + B-S-O Count */
+/* MLB: ESPN GameCast Diamond + Live Strike Zone & Pitch Sequence */
 function renderDiamondHtml(data) {
   const plays = data.plays || [];
   const sit = data.situation || data.header?.competitions?.[0]?.situation || null;
@@ -2290,14 +2378,66 @@ function renderDiamondHtml(data) {
   const pitcher = sit?.pitcher?.athlete?.shortName || sit?.pitcher?.athlete?.displayName || "";
   const statusText = data.header?.competitions?.[0]?.status?.type?.shortDetail || "";
 
+  const activeAtBatId = lastPlay?.atBatId;
+  const abPitches = (activeAtBatId
+    ? plays.filter(p => p.atBatId === activeAtBatId)
+    : plays.slice(-6)
+  ).filter(p => p.pitchType || p.pitchCoordinate || /ball|strike|foul|hit|out|single|double|triple|home run|walk/i.test(p.type?.text || p.text || "")).slice(-9);
+
+  const classifyPitch = (p) => {
+    const txt = `${p.type?.text || ""} ${p.text || ""}`.toLowerCase();
+    if (txt.includes("ball") && !txt.includes("foul") && !txt.includes("in play")) return { cls: "ball", fill: "#30d158" };
+    if (txt.includes("strike") || txt.includes("foul")) return { cls: "strike", fill: "#ff453a" };
+    return { cls: "inplay", fill: "#0a84ff" };
+  };
+
+  const szDotsSvg = abPitches.map((p, idx) => {
+    const info = classifyPitch(p);
+    const isLast = idx === abPitches.length - 1;
+    let px = 40;
+    let py = 42;
+    if (p.pitchCoordinate && typeof p.pitchCoordinate.x === "number" && typeof p.pitchCoordinate.y === "number") {
+      px = Math.max(8, Math.min(72, (p.pitchCoordinate.x / 255) * 80));
+      py = Math.max(8, Math.min(78, (p.pitchCoordinate.y / 255) * 84));
+    } else {
+      const offsets = [[40, 42], [28, 30], [52, 34], [32, 54], [50, 52], [14, 38], [66, 44], [40, 24], [40, 60]];
+      [px, py] = offsets[idx % offsets.length];
+    }
+    return `
+      ${isLast ? `<circle class="tracker-pulse" cx="${px}" cy="${py}" r="7.5" fill="${info.fill}" fill-opacity="0.3" />` : ""}
+      <circle cx="${px}" cy="${py}" r="5.2" fill="${info.fill}" stroke="#ffffff" stroke-width="${isLast ? 1.1 : 0.6}" />
+      <text x="${px}" y="${py + 1.9}" fill="${info.cls === "ball" ? "#000000" : "#ffffff"}" font-size="5.4" font-weight="800" text-anchor="middle">${idx + 1}</text>
+    `;
+  }).join("");
+
+  let hitPathSvg = "";
+  if (lastPlay?.coordinate && typeof lastPlay.coordinate.x === "number" && typeof lastPlay.coordinate.y === "number" && Math.abs(lastPlay.coordinate.x) < 300) {
+    const hx = Math.max(10, Math.min(110, (lastPlay.coordinate.x / 250) * 120));
+    const hy = Math.max(8, Math.min(82, (lastPlay.coordinate.y / 250) * 96));
+    hitPathSvg = `
+      <line class="tracker-shot-arc" x1="60" y1="82" x2="${hx}" y2="${hy}" stroke="#ffd60a" stroke-width="1.4" />
+      <circle class="tracker-pulse" cx="${hx}" cy="${hy}" r="4.5" fill="#ffd60a" fill-opacity="0.35" />
+      <circle cx="${hx}" cy="${hy}" r="2.4" fill="#ffffff" stroke="#ff453a" stroke-width="0.9" />
+    `;
+  }
+
   const makeDots = (count, max, cls) => Array.from({ length: max }, (_, i) =>
     `<span class="bso-dot ${i < count ? cls : ""}"></span>`
   ).join("");
 
+  const pitchChipsHtml = abPitches.length > 0
+    ? `<div class="mlb-pitch-list">${abPitches.map((p, idx) => {
+        const info = classifyPitch(p);
+        const typeStr = p.pitchType?.abbreviation || p.pitchType?.text || (p.type?.text || "Pitch").slice(0, 10);
+        const mph = p.pitchVelocity ? ` ${Math.round(p.pitchVelocity)}mph` : "";
+        return `<span class="mlb-pitch-chip"><span class="mlb-pitch-num ${info.cls}">${idx + 1}</span>${escapeHtml(typeStr + mph)}</span>`;
+      }).join("")}</div>`
+    : "";
+
   return `
     <div class="field-card">
       <div class="field-header">
-        <span class="field-poss">⚾ Live Diamond</span>
+        <span class="field-poss">⚾ Live GameCast</span>
         <span class="field-situation">${escapeHtml(statusText)}</span>
       </div>
       ${(batter || pitcher) ? `
@@ -2306,89 +2446,160 @@ function renderDiamondHtml(data) {
           ${pitcher ? `<span><strong>P</strong>${escapeHtml(pitcher)}</span>` : ""}
         </div>
       ` : ""}
-      <div class="mlb-grid">
-        <div class="field-svg-wrap" style="margin:0;">
-          <svg viewBox="0 0 120 96" xmlns="http://www.w3.org/2000/svg">
-            <rect x="0" y="0" width="120" height="96" rx="8" fill="#1e5631" />
-            <path d="M 60 88 L 12 40 A 68 68 0 0 1 108 40 Z" fill="#276e3f" />
-            <polygon points="60,82 94,48 60,18 26,48" fill="#9c734b" opacity="0.88" />
-            <polygon points="60,72 82,50 60,30 38,50" fill="#276e3f" />
-            <circle cx="60" cy="52" r="4" fill="#b0855b" />
-            <rect x="55" y="15" width="10" height="10" transform="rotate(45 60 20)" fill="${on2 ? "#ffd60a" : "#ffffff"}" fill-opacity="${on2 ? "1" : "0.35"}" stroke="#ffffff" stroke-width="1" />
-            <rect x="87" y="45" width="10" height="10" transform="rotate(45 92 50)" fill="${on1 ? "#ffd60a" : "#ffffff"}" fill-opacity="${on1 ? "1" : "0.35"}" stroke="#ffffff" stroke-width="1" />
-            <rect x="23" y="45" width="10" height="10" transform="rotate(45 28 50)" fill="${on3 ? "#ffd60a" : "#ffffff"}" fill-opacity="${on3 ? "1" : "0.35"}" stroke="#ffffff" stroke-width="1" />
-            <polygon points="56,79 64,79 64,83 60,86 56,83" fill="#ffffff" />
+      <div class="mlb-gamecast-grid">
+        <div style="display:flex;flex-direction:column;gap:8px;">
+          <div class="field-svg-wrap" style="margin:0;">
+            <svg viewBox="0 0 120 96" xmlns="http://www.w3.org/2000/svg">
+              <rect x="0" y="0" width="120" height="96" rx="8" fill="#1e5631" />
+              <path d="M 60 88 L 12 40 A 68 68 0 0 1 108 40 Z" fill="#276e3f" />
+              <polygon points="60,82 94,48 60,18 26,48" fill="#9c734b" opacity="0.88" />
+              <polygon points="60,72 82,50 60,30 38,50" fill="#276e3f" />
+              <circle cx="60" cy="52" r="4" fill="#b0855b" />
+              <rect x="55" y="15" width="10" height="10" transform="rotate(45 60 20)" fill="${on2 ? "#ffd60a" : "#ffffff"}" fill-opacity="${on2 ? "1" : "0.35"}" stroke="#ffffff" stroke-width="1" />
+              <rect x="87" y="45" width="10" height="10" transform="rotate(45 92 50)" fill="${on1 ? "#ffd60a" : "#ffffff"}" fill-opacity="${on1 ? "1" : "0.35"}" stroke="#ffffff" stroke-width="1" />
+              <rect x="23" y="45" width="10" height="10" transform="rotate(45 28 50)" fill="${on3 ? "#ffd60a" : "#ffffff"}" fill-opacity="${on3 ? "1" : "0.35"}" stroke="#ffffff" stroke-width="1" />
+              <polygon points="56,79 64,79 64,83 60,86 56,83" fill="#ffffff" />
+              ${hitPathSvg}
+            </svg>
+          </div>
+          <div class="mlb-count-box" style="padding:8px 10px;">
+            <div class="bso-row"><span class="bso-lbl">B</span><div class="bso-dots">${makeDots(balls, 3, "ball")}</div></div>
+            <div class="bso-row"><span class="bso-lbl">S</span><div class="bso-dots">${makeDots(strikes, 2, "strike")}</div></div>
+            <div class="bso-row"><span class="bso-lbl">O</span><div class="bso-dots">${makeDots(outs, 2, "out")}</div></div>
+          </div>
+        </div>
+        <div class="mlb-sz-box">
+          <div class="mlb-sz-title"><span>Strike Zone</span><span>${abPitches.length} P</span></div>
+          <svg viewBox="0 0 80 92" xmlns="http://www.w3.org/2000/svg">
+            <rect x="2" y="2" width="76" height="88" rx="6" fill="#111113" />
+            <rect x="20" y="18" width="40" height="48" fill="rgba(255,255,255,0.04)" stroke="rgba(255,255,255,0.65)" stroke-width="1" />
+            <line x1="33.3" y1="18" x2="33.3" y2="66" stroke="rgba(255,255,255,0.22)" stroke-width="0.6" />
+            <line x1="46.6" y1="18" x2="46.6" y2="66" stroke="rgba(255,255,255,0.22)" stroke-width="0.6" />
+            <line x1="20" y1="34" x2="60" y2="34" stroke="rgba(255,255,255,0.22)" stroke-width="0.6" />
+            <line x1="20" y1="50" x2="60" y2="50" stroke="rgba(255,255,255,0.22)" stroke-width="0.6" />
+            <polygon points="28,78 52,78 52,82 40,87 28,82" fill="rgba(255,255,255,0.8)" />
+            ${szDotsSvg}
           </svg>
         </div>
-        <div class="mlb-count-box">
-          <div class="bso-row"><span class="bso-lbl">B</span><div class="bso-dots">${makeDots(balls, 3, "ball")}</div></div>
-          <div class="bso-row"><span class="bso-lbl">S</span><div class="bso-dots">${makeDots(strikes, 2, "strike")}</div></div>
-          <div class="bso-row"><span class="bso-lbl">O</span><div class="bso-dots">${makeDots(outs, 2, "out")}</div></div>
-        </div>
       </div>
+      ${pitchChipsHtml}
       ${renderLastPlayBox(lastPlay)}
       ${renderWinProbBarHtml(data)}
     </div>
   `;
 }
 
-/* NHL: Ice Rink Shot & Goal Tracker */
+/* NHL: ESPN GameCast Live Ice Rink (Zone, Puck Location & Shot Trajectory) */
 function renderRinkHtml(data) {
   const plays = data.plays || [];
   if (plays.length === 0) {
-    return `<div class="empty" style="padding:16px 0;">Ice rink tracker will appear once the puck drops.</div>`;
+    return `<div class="empty" style="padding:16px 0;">Live ice rink tracker will appear once the puck drops.</div>`;
   }
   const t = getHeaderTeams(data);
   const lastPlay = plays[plays.length - 1];
   const validCoord = (c) => c && typeof c.x === "number" && typeof c.y === "number" && Math.abs(c.x) <= 105 && Math.abs(c.y) <= 50;
 
-  const events = plays
-    .filter(p => (p.scoringPlay || /shot|goal|save/i.test(p.type?.text || p.text || "")) && validCoord(p.coordinate))
-    .slice(-18);
+  const mapIce = (c) => ({
+    x: Math.max(5, Math.min(115, ((c.x + 100) / 200) * 120)),
+    y: Math.max(5, Math.min(51, ((42.5 - c.y) / 85) * 56))
+  });
 
-  const dotsSvg = events.map((p, i) => {
-    const isLast = i === events.length - 1;
-    const isGoal = Boolean(p.scoringPlay);
-    const isAway = String(p.team?.id || "") === t.awayId;
-    const color = isAway ? t.awayColor : t.homeColor;
-    const cx = Math.max(5, Math.min(115, ((p.coordinate.x + 100) / 200) * 120));
-    const cy = Math.max(5, Math.min(47, ((42.5 - p.coordinate.y) / 85) * 52));
-    if (isGoal) {
-      return `<circle cx="${cx}" cy="${cy}" r="4.2" fill="${escapeHtml(color)}" stroke="#ffd60a" stroke-width="1.4" />`;
+  const activePlay = validCoord(lastPlay?.coordinate)
+    ? lastPlay
+    : [...plays].reverse().find(p => validCoord(p.coordinate)) || lastPlay;
+
+  const activeIsAway = String(activePlay?.team?.id || "") === t.awayId;
+  const activeColor = activeIsAway ? t.awayColor : t.homeColor;
+  const activeAbbr = activeIsAway ? t.awayAbbr : t.homeAbbr;
+  const apText = `${activePlay?.type?.text || ""} ${activePlay?.text || ""}`.toLowerCase();
+
+  let actionLabel = "IN PLAY";
+  let actionCls = "info";
+  const isGoal = Boolean(activePlay?.scoringPlay) || /\bgoal\b/.test(apText);
+  const isShot = isGoal || /shot|save/.test(apText);
+  if (isGoal) { actionLabel = "GOAL!"; actionCls = "goal"; }
+  else if (apText.includes("missed") || apText.includes("blocked")) { actionLabel = "BLOCK / MISS"; actionCls = "miss"; }
+  else if (isShot) { actionLabel = "SHOT ON GOAL"; actionCls = "info"; }
+  else if (apText.includes("faceoff")) { actionLabel = "FACEOFF"; }
+  else if (apText.includes("hit")) { actionLabel = "HIT"; }
+  else if (apText.includes("penalty")) { actionLabel = "PENALTY"; actionCls = "miss"; }
+
+  const priorShotsSvg = plays
+    .filter(p => p !== activePlay && (p.scoringPlay || /shot|goal|save/i.test(p.type?.text || "")) && validCoord(p.coordinate))
+    .slice(-10)
+    .map(p => {
+      const pt = mapIce(p.coordinate);
+      const col = String(p.team?.id || "") === t.awayId ? t.awayColor : t.homeColor;
+      return p.scoringPlay
+        ? `<circle cx="${pt.x}" cy="${pt.y}" r="2.6" fill="${escapeHtml(col)}" fill-opacity="0.7" stroke="#ffd60a" stroke-width="0.9" />`
+        : `<circle cx="${pt.x}" cy="${pt.y}" r="1.7" fill="${escapeHtml(col)}" fill-opacity="0.38" />`;
+    }).join("");
+
+  let zoneGlowSvg = "";
+  let activePuckSvg = "";
+  if (validCoord(activePlay?.coordinate)) {
+    const pt = mapIce(activePlay.coordinate);
+    const zoneX = pt.x < 42 ? 2 : (pt.x > 78 ? 78 : 42);
+    const zoneW = pt.x < 42 ? 40 : (pt.x > 78 ? 40 : 36);
+    zoneGlowSvg = `<rect x="${zoneX}" y="2" width="${zoneW}" height="52" rx="8" fill="${escapeHtml(activeColor)}" fill-opacity="0.14" />`;
+
+    let shotLineSvg = "";
+    if (isShot) {
+      const targetNetX = activePlay.coordinate.x < 0 ? 11 : 109;
+      const targetNetY = 28;
+      const lineCol = isGoal ? "#30d158" : activeColor;
+      shotLineSvg = `
+        <line class="tracker-shot-arc" x1="${pt.x}" y1="${pt.y}" x2="${targetNetX}" y2="${targetNetY}" stroke="${escapeHtml(lineCol)}" stroke-width="1.4" stroke-linecap="round" />
+        ${isGoal ? `<circle class="tracker-pulse" cx="${targetNetX}" cy="${targetNetY}" r="5.2" fill="none" stroke="#ffd60a" stroke-width="1.5" />` : ""}
+      `;
     }
-    return `<circle cx="${cx}" cy="${cy}" r="${isLast ? 3 : 2.2}" fill="${escapeHtml(color)}" fill-opacity="0.85" stroke="${isLast ? "#ffffff" : "none"}" stroke-width="0.9" />`;
-  }).join("");
+
+    activePuckSvg = `
+      ${shotLineSvg}
+      <circle class="tracker-pulse" cx="${pt.x}" cy="${pt.y}" r="5" fill="${escapeHtml(activeColor)}" fill-opacity="0.38" />
+      <circle cx="${pt.x}" cy="${pt.y}" r="2.6" fill="#111113" stroke="${isGoal ? "#ffd60a" : "#ffffff"}" stroke-width="1.1" />
+    `;
+  }
 
   const statusText = data.header?.competitions?.[0]?.status?.type?.shortDetail || "";
 
   return `
     <div class="field-card">
       <div class="field-header">
-        <span class="field-poss">🏒 Ice Shot Map</span>
+        <span class="field-poss">
+          <span class="field-poss-dot" style="background:${escapeHtml(activeColor)};"></span>
+          ${escapeHtml(activeAbbr)}
+          <span class="tracker-action-pill ${actionCls}">${escapeHtml(actionLabel)}</span>
+        </span>
         <span class="field-situation">${escapeHtml(statusText)}</span>
       </div>
       <div class="field-svg-wrap">
-        <svg viewBox="0 0 120 52" xmlns="http://www.w3.org/2000/svg">
-          <rect x="1" y="1" width="118" height="50" rx="14" fill="#d9ecfa" stroke="#ffffff" stroke-width="1.2" />
-          <line x1="11" y1="2" x2="11" y2="50" stroke="#cc2936" stroke-width="0.7" opacity="0.7" />
-          <line x1="109" y1="2" x2="109" y2="50" stroke="#cc2936" stroke-width="0.7" opacity="0.7" />
-          <line x1="42" y1="1.5" x2="42" y2="50.5" stroke="#1d4ed8" stroke-width="1.3" opacity="0.75" />
-          <line x1="78" y1="1.5" x2="78" y2="50.5" stroke="#1d4ed8" stroke-width="1.3" opacity="0.75" />
-          <line x1="60" y1="1.5" x2="60" y2="50.5" stroke="#cc2936" stroke-width="1.3" opacity="0.8" />
-          <circle cx="60" cy="26" r="8" fill="none" stroke="#1d4ed8" stroke-width="0.7" opacity="0.65" />
-          <circle cx="24" cy="14" r="6.5" fill="none" stroke="#cc2936" stroke-width="0.6" opacity="0.55" />
-          <circle cx="24" cy="38" r="6.5" fill="none" stroke="#cc2936" stroke-width="0.6" opacity="0.55" />
-          <circle cx="96" cy="14" r="6.5" fill="none" stroke="#cc2936" stroke-width="0.6" opacity="0.55" />
-          <circle cx="96" cy="38" r="6.5" fill="none" stroke="#cc2936" stroke-width="0.6" opacity="0.55" />
-          <path d="M 11 21 A 5 5 0 0 1 11 31" fill="#60a5fa" fill-opacity="0.45" stroke="#cc2936" stroke-width="0.6" />
-          <path d="M 109 21 A 5 5 0 0 0 109 31" fill="#60a5fa" fill-opacity="0.45" stroke="#cc2936" stroke-width="0.6" />
-          ${dotsSvg}
+        <svg viewBox="0 0 120 56" xmlns="http://www.w3.org/2000/svg">
+          <rect x="1" y="1" width="118" height="54" rx="14" fill="#d9ecfa" stroke="#ffffff" stroke-width="1.2" />
+          ${zoneGlowSvg}
+          <line x1="11" y1="2" x2="11" y2="54" stroke="#cc2936" stroke-width="0.7" opacity="0.7" />
+          <line x1="109" y1="2" x2="109" y2="54" stroke="#cc2936" stroke-width="0.7" opacity="0.7" />
+          <line x1="42" y1="1.5" x2="42" y2="54.5" stroke="#1d4ed8" stroke-width="1.3" opacity="0.75" />
+          <line x1="78" y1="1.5" x2="78" y2="54.5" stroke="#1d4ed8" stroke-width="1.3" opacity="0.75" />
+          <line x1="60" y1="1.5" x2="60" y2="54.5" stroke="#cc2936" stroke-width="1.3" opacity="0.8" />
+          <circle cx="60" cy="28" r="8" fill="none" stroke="#1d4ed8" stroke-width="0.7" opacity="0.65" />
+          <circle cx="24" cy="15" r="6.5" fill="none" stroke="#cc2936" stroke-width="0.6" opacity="0.55" />
+          <circle cx="24" cy="41" r="6.5" fill="none" stroke="#cc2936" stroke-width="0.6" opacity="0.55" />
+          <circle cx="96" cy="15" r="6.5" fill="none" stroke="#cc2936" stroke-width="0.6" opacity="0.55" />
+          <circle cx="96" cy="41" r="6.5" fill="none" stroke="#cc2936" stroke-width="0.6" opacity="0.55" />
+          <path d="M 11 23 A 5 5 0 0 1 11 33" fill="#60a5fa" fill-opacity="0.45" stroke="#cc2936" stroke-width="0.6" />
+          <path d="M 109 23 A 5 5 0 0 0 109 33" fill="#60a5fa" fill-opacity="0.45" stroke="#cc2936" stroke-width="0.6" />
+          <text x="6.5" y="28" fill="#1c1c1e" fill-opacity="0.55" font-size="3.4" font-weight="800" text-anchor="middle" dominant-baseline="middle" transform="rotate(-90 6.5 28)">${escapeHtml(t.awayAbbr)}</text>
+          <text x="113.5" y="28" fill="#1c1c1e" fill-opacity="0.55" font-size="3.4" font-weight="800" text-anchor="middle" dominant-baseline="middle" transform="rotate(90 113.5 28)">${escapeHtml(t.homeAbbr)}</text>
+          ${priorShotsSvg}
+          ${activePuckSvg}
         </svg>
       </div>
       <div class="tracker-legend">
         <span><svg width="10" height="10"><circle cx="5" cy="5" r="4" fill="${escapeHtml(t.awayColor)}" /></svg> ${escapeHtml(t.awayAbbr)}</span>
         <span><svg width="10" height="10"><circle cx="5" cy="5" r="4" fill="${escapeHtml(t.homeColor)}" /></svg> ${escapeHtml(t.homeAbbr)}</span>
-        <span>🟡 Ring = Goal</span>
+        <span>⚫ Puck</span>
+        <span>🟡 Goal</span>
       </div>
       ${renderLastPlayBox(lastPlay)}
     </div>
