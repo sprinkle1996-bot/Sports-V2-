@@ -1149,6 +1149,14 @@ h1 { font-size: 1.7rem; font-weight: 800; letter-spacing: -0.03em; margin: 0; }
 .tp-sched-heading { font-size: 1rem; font-weight: 800; margin: 0 0 12px; }
 .tp-game-item { padding: 12px 0; border-top: 1px solid var(--border); }
 .tp-game-item:first-of-type { border-top: none; padding-top: 2px; }
+.tp-game-item.clickable { cursor: pointer; }
+.tp-tap-hint {
+  margin-top: 6px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--text-dim);
+  text-align: right;
+}
 .tp-week-lbl { font-size: 0.72rem; font-weight: 700; color: var(--text-sec); margin-bottom: 6px; }
 .tp-match-grid { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .tp-teams-col { flex: 1; min-width: 0; }
