@@ -870,6 +870,117 @@ h1 { font-size: 1.7rem; font-weight: 800; letter-spacing: -0.03em; margin: 0; }
 }
 .tracker-legend span { display: inline-flex; align-items: center; gap: 5px; }
 
+/* ESPN GameCast Live-Action Trackers */
+@keyframes trackerPulse {
+  0%, 100% { opacity: 0.95; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(1.22); }
+}
+@keyframes shotDash {
+  from { stroke-dashoffset: 24; }
+  to { stroke-dashoffset: 0; }
+}
+.tracker-pulse {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: trackerPulse 1.5s ease-in-out infinite;
+}
+.tracker-shot-arc {
+  stroke-dasharray: 4 2.5;
+  animation: shotDash 0.85s linear infinite;
+}
+.tracker-action-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.68rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: #e5e5ea;
+}
+.tracker-action-pill.make, .tracker-action-pill.goal {
+  background: rgba(48, 209, 88, 0.2);
+  color: var(--green);
+}
+.tracker-action-pill.miss {
+  background: rgba(255, 69, 58, 0.2);
+  color: var(--live);
+}
+.tracker-action-pill.info {
+  background: rgba(10, 132, 255, 0.2);
+  color: #64d2ff;
+}
+
+/* MLB GameCast: Diamond + Strike Zone Split */
+.mlb-gamecast-grid {
+  display: grid;
+  grid-template-columns: 1.2fr 0.85fr;
+  gap: 10px;
+  align-items: stretch;
+  margin: 6px 0 10px;
+}
+.mlb-sz-box {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 6px;
+}
+.mlb-sz-title {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 0.66rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-sec);
+}
+.mlb-sz-box svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+.mlb-pitch-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-bottom: 8px;
+}
+.mlb-pitch-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  padding: 3px 7px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: #e5e5ea;
+  font-variant-numeric: tabular-nums;
+}
+.mlb-pitch-num {
+  width: 15px;
+  height: 15px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.62rem;
+  font-weight: 800;
+  color: #000;
+}
+.mlb-pitch-num.ball { background: var(--green); }
+.mlb-pitch-num.strike { background: var(--live); color: #fff; }
+.mlb-pitch-num.inplay { background: var(--accent); color: #fff; }
+
 /* Player Stat Breakdowns */
 .player-team-toggle {
   display: grid;
