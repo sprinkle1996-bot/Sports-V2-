@@ -2514,9 +2514,15 @@ function renderSportTrackerHtml(data, leaguePath) {
   return renderFieldHtml(data);
 }
 
-/* ---------- PLAYS TAB: ALL DRIVES & SCORING PLAYS (DEDUPLICATED LIVE DRIVE) ---------- */
+/* ---------- PLAYS TAB: ALL DRIVES & SPORT-SPECIFIC KEY PLAYS ---------- */
 function renderPlaysHtml(data, leaguePath, activeMode = "drives") {
   const isFootball = leaguePath === "football/nfl" || leaguePath === "football/college-football";
+  const isHockey = leaguePath === "hockey/nhl";
+  const isSoccer = leaguePath.startsWith("soccer/");
+  const isBaseball = leaguePath === "baseball/mlb";
+  const isCricket = leaguePath.startsWith("cricket/");
+  const isBasketball = leaguePath === "basketball/nba" || leaguePath === "basketball/mens-college-basketball";
+
   const isLiveGame = data.header?.competitions?.[0]?.status?.type?.state === "in";
   const currentDrive = data.drives?.current || null;
   const prevDrives = Array.isArray(data.drives?.previous) ? data.drives.previous : [];
@@ -2537,12 +2543,54 @@ function renderPlaysHtml(data, leaguePath, activeMode = "drives") {
     allDrives.push({ ...currentDrive, __isCurrent: isLiveGame });
   }
 
-  const scoringPlays = data.scoringPlays || [];
+  let rightTitle = "Key Plays";
+  let emptyRightMsg = "No key plays recorded yet.";
+  let keyPlays = [];
+
+  if (isFootball) {
+    rightTitle = "Scoring Plays";
+    emptyRightMsg = "No scoring plays recorded yet.";
+    keyPlays = data.scoringPlays || [];
+  } else if (isHockey) {
+    rightTitle = "Goals";
+    emptyRightMsg = "No goals scored yet.";
+    keyPlays = data.scoringPlays?.length
+      ? data.scoringPlays
+      : (data.plays || []).filter(p => p.scoringPlay || /\bgoal\b/i.test(p.type?.text || ""));
+  } else if (isSoccer) {
+    rightTitle = "Goals";
+    emptyRightMsg = "No goals scored yet.";
+    keyPlays = (data.keyEvents || []).filter(p =>
+      p.scoringPlay || /\bgoal\b|penalty\s*-\s*scored/i.test(`${p.type?.text || ""} ${p.text || ""}`)
+    );
+  } else if (isBaseball) {
+    rightTitle = "Runs";
+    emptyRightMsg = "No runs scored yet.";
+    keyPlays = data.scoringPlays?.length
+      ? data.scoringPlays
+      : (data.plays || []).filter(p => p.scoringPlay || Number(p.scoreValue) > 0);
+  } else if (isCricket) {
+    rightTitle = "Runs";
+    emptyRightMsg = "No runs recorded yet.";
+    keyPlays = (data.plays || data.commentary || []).filter(p =>
+      p.scoringPlay || /\b(four|six|[1-6]\s*runs?)\b/i.test(`${p.shortText || ""} ${p.text || ""} ${p.type?.text || ""}`)
+    );
+  } else if (isBasketball) {
+    rightTitle = "Key Plays";
+    emptyRightMsg = "No key plays recorded yet.";
+    const bigPlays = (data.plays || []).filter(p =>
+      Number(p.scoreValue) >= 3 || /\b(dunk|alley[\s-]?oop|block|steal|three point|3-pt|buzzer)\b/i.test(`${p.type?.text || ""} ${p.text || ""}`)
+    );
+    keyPlays = bigPlays.length ? bigPlays : (data.plays || []).filter(p => p.scoringPlay).slice(-20);
+  } else {
+    keyPlays = data.scoringPlays?.length ? data.scoringPlays : (data.keyEvents || []);
+  }
+
   const hasDrives = isFootball && allDrives.length > 0;
   const mode = activeMode === "scoring" ? "scoring" : "drives";
 
   const leftLabel = hasDrives ? `All Drives (${allDrives.length})` : "All Plays";
-  const rightLabel = `Scoring Plays${scoringPlays.length ? ` (${scoringPlays.length})` : ""}`;
+  const rightLabel = `${rightTitle}${keyPlays.length ? ` (${keyPlays.length})` : ""}`;
 
   const toggleHtml = `
     <div class="plays-mode-toggle">
@@ -2552,8 +2600,11 @@ function renderPlaysHtml(data, leaguePath, activeMode = "drives") {
   `;
 
   const renderPlayRows = (list) => list.map(p => {
-    const period = p.period?.displayValue || (p.period?.number ? (isFootball ? `Q${p.period.number}` : `P${p.period.number}`) : "");
-    const clock = p.clock?.displayValue || "";
+    const periodPrefix = (isFootball || leaguePath === "basketball/nba") ? "Q" : "P";
+    const period = isSoccer
+      ? ""
+      : (p.period?.displayValue || (p.period?.number ? `${periodPrefix}${p.period.number}` : ""));
+    const clock = p.clock?.displayValue || p.time?.displayValue || "";
     const downDist = p.start?.shortDownDistanceText || "";
     const scoreLine = (p.awayScore !== undefined && p.homeScore !== undefined) ? ` · ${p.awayScore}-${p.homeScore}` : "";
     const meta = [period, clock, downDist].filter(Boolean).join(" · ") + scoreLine;
@@ -2566,9 +2617,9 @@ function renderPlaysHtml(data, leaguePath, activeMode = "drives") {
   }).join("");
 
   if (mode === "scoring") {
-    const list = scoringPlays.length ? scoringPlays.slice().reverse() : (data.keyEvents || []).slice().reverse();
+    const list = keyPlays.slice().reverse();
     if (list.length === 0) {
-      return toggleHtml + `<div class="empty" style="padding:14px 0;">No scoring plays recorded yet.</div>`;
+      return toggleHtml + `<div class="empty" style="padding:14px 0;">${escapeHtml(emptyRightMsg)}</div>`;
     }
     return toggleHtml + renderPlayRows(list);
   }
@@ -2599,7 +2650,7 @@ function renderPlaysHtml(data, leaguePath, activeMode = "drives") {
     return toggleHtml + drivesHtml;
   }
 
-  const rawPlays = data.plays?.length ? data.plays : (data.keyEvents?.length ? data.keyEvents : scoringPlays);
+  const rawPlays = data.plays?.length ? data.plays : (data.keyEvents?.length ? data.keyEvents : keyPlays);
   if (rawPlays.length === 0) {
     return toggleHtml + `<div class="empty" style="padding:14px 0;">Play-by-play not available yet.</div>`;
   }
