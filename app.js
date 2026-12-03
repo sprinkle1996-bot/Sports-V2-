@@ -931,7 +931,7 @@ window.__playYouTubeEmbed = function(thumbEl, videoId) {
 /* ---------- INSTANT DOM-LEVEL SWITCHERS ---------- */
 window.__switchPlayerTeam = function(btn, selection) {
   const container = btn.closest(".players-root");
-  const cardEl = btn.closest(".game-card");
+  const cardEl = btn.closest(".game-card, .tp-game-item");
   if (!container) return;
   const sel = String(selection);
 
@@ -955,7 +955,7 @@ window.__switchPlayerTeam = function(btn, selection) {
 };
 
 window.__switchPlaysMode = function(btn, mode) {
-  const cardEl = btn.closest(".game-card");
+  const cardEl = btn.closest(".game-card, .tp-game-item");
   if (!cardEl) return;
   const drawer = cardEl.querySelector(".box-drawer");
   const leaguePath = cardEl.dataset.league;
@@ -970,7 +970,7 @@ window.__switchPlaysMode = function(btn, mode) {
 };
 
 window.__switchBoxTab = function(btn, activeTab) {
-  const cardEl = btn.closest(".game-card");
+  const cardEl = btn.closest(".game-card, .tp-game-item");
   if (!cardEl) return;
   const drawer = cardEl.querySelector(".box-drawer");
   const leaguePath = cardEl.dataset.league;
@@ -3423,8 +3423,8 @@ function renderLeaderboardCard(event, leaguePath, onlyPinned = false) {
   };
 }
 
-function hydrateAllOpenSlots() {
-  contentEl.querySelectorAll(".game-card").forEach(cardEl => {
+function hydrateAllOpenSlots(rootEl = contentEl) {
+  rootEl.querySelectorAll(".game-card, .tp-game-item").forEach(cardEl => {
     const drawer = cardEl.querySelector(".box-drawer.open");
     if (!drawer) return;
     const leaguePath = cardEl.dataset.league;
@@ -3922,19 +3922,35 @@ window.__switchTeamTab = async function(tab) {
         if (parts.length) oddsLine = `<div class="tp-odds-box">${escapeHtml(parts.join(" · "))}</div>`;
       }
 
+      const cacheKey = `${leaguePath}:${ev.id}`;
+      const openState = openDrawers.get(cacheKey);
+      const drawerOpenClass = openState ? "open" : "";
+      const drawerInnerHtml = (openState && summaryCache.has(cacheKey))
+        ? renderBoxScoreHtml(summaryCache.get(cacheKey), leaguePath, openState.tab, openState.playerTeam, openState.playsMode, ev.id)
+        : "";
+
       return `
-        <div class="tp-game-item">
+        <div
+          class="tp-game-item ${ev.id ? "clickable" : ""}"
+          data-event-id="${escapeHtml(ev.id || "")}"
+          data-league="${escapeHtml(leaguePath)}"
+          data-state="${escapeHtml(st)}"
+          data-box-tab="${escapeHtml(openState?.tab || "")}"
+        >
           ${wk ? `<div class="tp-week-lbl">${escapeHtml(wk)}</div>` : ""}
           <div class="tp-match-grid">
             <div class="tp-teams-col">${renderLine(away)}${renderLine(home)}</div>
             <div class="tp-meta-col">${timeStr}</div>
           </div>
           ${oddsLine}
+          ${ev.id ? `<div class="tp-tap-hint">${st === "post" ? "Recap & Stats ▾" : "Details ▾"}</div>` : ""}
+          <div class="box-drawer ${drawerOpenClass}">${drawerInnerHtml}</div>
         </div>
       `;
     }).join("");
 
     tpBodyEl.innerHTML = `<div class="tp-sched-card"><div class="tp-sched-heading">Regular Season</div>${rowsHtml}</div>`;
+    hydrateAllOpenSlots(tpBodyEl);
     return;
   }
 
@@ -4642,6 +4658,14 @@ contentEl.addEventListener("click", (e) => {
 
   const cardEl = e.target.closest(".game-card.clickable");
   if (cardEl) toggleBoxScore(cardEl);
+});
+
+tpBodyEl.addEventListener("click", (e) => {
+  if (e.target.closest(".box-drawer") || e.target.closest("a") || e.target.closest("button")) return;
+  const gameItem = e.target.closest(".tp-game-item.clickable");
+  if (gameItem && gameItem.dataset.eventId) {
+    toggleBoxScore(gameItem);
+  }
 });
 
 refreshBtnEl.addEventListener("click", () => triggerManualRefresh());
