@@ -75,6 +75,7 @@ const DK_LEAGUE_URLS = {
   "soccer/uefa.champions": "https://sportsbook.draftkings.com/leagues/soccer/uefa-champions-league",
   "racing/f1": "https://sportsbook.draftkings.com/leagues/motorsports/formula-1",
   "golf/pga": "https://sportsbook.draftkings.com/leagues/golf/pga-tour",
+  "golf/eur": "https://sportsbook.draftkings.com/leagues/golf/dp-world-tour",
   "hockey/nhl": "https://sportsbook.draftkings.com/leagues/hockey/nhl",
   "basketball/nba": "https://sportsbook.draftkings.com/leagues/basketball/nba",
   "baseball/mlb": "https://sportsbook.draftkings.com/leagues/baseball/mlb",
@@ -154,7 +155,11 @@ const LEAGUES = [
     ]
   },
   {
-    path: "golf/pga", label: "PGA", type: "leaderboard",
+    path: "golf/pga", label: "Golf", type: "leaderboard",
+    subTours: [
+      { path: "golf/pga", label: "PGA Tour" },
+      { path: "golf/eur", label: "DP World Tour" }
+    ],
     subreddit: "golf",
     ytChannels: [
       { name: "PGA TOUR", id: "UCKwGZZMrhNYKzucCtTPY2Nw" }
@@ -285,7 +290,7 @@ function renderRedditPills(leaguePath, awayName, homeName, eventName = "") {
     liveLabel = "Race Thread"; postLabel = "Post-Race";
     liveQuery = `Race Discussion ${eventName}`;
     postQuery = `Post-Race Discussion ${eventName}`;
-  } else if (leaguePath === "golf/pga") {
+  } else if (leaguePath === "golf/pga" || leaguePath === "golf/eur") {
     liveLabel = "Event Thread"; postLabel = "Post-Round";
     liveQuery = `${eventName} Discussion`;
     postQuery = `${eventName} Post`;
@@ -486,6 +491,7 @@ const favInputEl = document.getElementById("fav-input");
 const favLeagueSelectEl = document.getElementById("fav-league-select");
 const collegeFilterEl = document.getElementById("college-filter");
 const collegeAllLabelEl = document.getElementById("college-all-label");
+const golfFilterEl = document.getElementById("golf-filter");
 const dateBarEl = document.getElementById("date-bar");
 const customDateInputEl = document.getElementById("custom-date-input");
 const customDateLabelEl = document.getElementById("custom-date-label");
@@ -534,6 +540,9 @@ const articleBodyCache = new Map();
 const openDrawers = new Map();
 const openLeaderboardRecaps = new Set();
 const selectedF1Sessions = new Map();
+const expandedLeaderboards = new Set();
+const golfLeaderboardLookup = new Map();
+const golferRoundCache = new Map();
 
 function escapeHtml(str) {
   return String(str ?? "")
@@ -606,6 +615,7 @@ function hasAnyFavorites() { return getActiveFavLeagues().length > 0; }
 let currentLeague = hasAnyFavorites() ? "my-teams" : getOrderedLeagues()[0].path;
 let currentView = "scores";
 let collegeFilter = "all";
+let golfTourFilter = "all";
 let statusFilter = "all";
 let standingsMode = "tables";
 let dateMode = "today";
@@ -729,6 +739,240 @@ window.__switchF1Session = function(eventId, compIdx) {
   if (currentLeague === "my-teams") renderCombinedScoreboard();
   else if (currentLeague === "live-all") renderAllLiveScoreboard();
   else renderCurrentScoreboard();
+};
+
+/* ---------- GOLF MAJORS, FULL LEADERBOARD TOGGLE & GOLFER ROUND SCORECARD ---------- */
+const GOLF_MAJOR_REGEX = /\b(masters tournament|the masters|pga championship|u\.?s\.?\s*open|the open championship|the open|british open)\b/i;
+
+function isGolfMajor(eventName) {
+  return GOLF_MAJOR_REGEX.test(String(eventName || ""));
+}
+
+function getGolfTourLabel(tourPath) {
+  return tourPath === "golf/eur" ? "DP World Tour" : "PGA Tour";
+}
+
+function deduplicateGolfEvents(items) {
+  const seen = new Set();
+  const out = [];
+  items.forEach(item => {
+    const idKey = item.event?.id ? String(item.event.id) : "";
+    const nameKey = (item.event?.name || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+    const key = idKey || nameKey;
+    if (!key || seen.has(key)) return;
+    if (nameKey && seen.has(`name:${nameKey}`)) return;
+    seen.add(key);
+    if (nameKey) seen.add(`name:${nameKey}`);
+    out.push(item);
+  });
+  return out;
+}
+
+window.__toggleLeaderboardExpand = function(cacheKey) {
+  if (expandedLeaderboards.has(cacheKey)) expandedLeaderboards.delete(cacheKey);
+  else expandedLeaderboards.add(cacheKey);
+
+  if (currentLeague === "my-teams") renderCombinedScoreboard();
+  else if (currentLeague === "live-all") renderAllLiveScoreboard();
+  else renderCurrentScoreboard();
+};
+
+function classifyGolfHole(strokes, par, scoreTypeText = "") {
+  const st = String(scoreTypeText || "").toLowerCase();
+  if (st.includes("eagle") || st.includes("albatross") || st.includes("double_eagle")) return "eagle";
+  if (st.includes("birdie")) return "birdie";
+  if (st.includes("double") || st.includes("triple") || st.includes("other")) return "double";
+  if (st.includes("bogey")) return "bogey";
+  const s = Number(strokes);
+  const p = Number(par);
+  if (!Number.isNaN(s) && !Number.isNaN(p) && p > 0) {
+    const diff = s - p;
+    if (diff <= -2) return "eagle";
+    if (diff === -1) return "birdie";
+    if (diff === 1) return "bogey";
+    if (diff >= 2) return "double";
+  }
+  return "";
+}
+
+function normalizeGolfRounds(competitor, apiSummary = null) {
+  const sourceRounds = (Array.isArray(apiSummary?.rounds) && apiSummary.rounds.length)
+    ? apiSummary.rounds
+    : (Array.isArray(competitor?.linescores) ? competitor.linescores : []);
+
+  return sourceRounds
+    .map((r, idx) => {
+      const roundNum = r.period || r.round || (idx + 1);
+      const rawHoles = r.linescores || r.holes || [];
+      const holes = rawHoles.map((h, hIdx) => {
+        const holeNum = Number(h.period || h.hole || (hIdx + 1));
+        const strokes = h.value ?? h.score ?? h.displayValue ?? "-";
+        const par = h.par ?? h.parValue ?? null;
+        const scoreType = h.scoreType?.displayValue || h.scoreType?.name || h.scoreType || "";
+        return { holeNum, strokes, par, scoreType };
+      }).sort((a, b) => a.holeNum - b.holeNum);
+
+      const strokesVal = r.value ?? r.score ?? r.strokes ?? "";
+      const toParVal = r.displayValue ?? r.toPar ?? "";
+      return { roundNum, strokes: strokesVal, toPar: toParVal, holes };
+    })
+    .filter(r => r.strokes !== "" || r.toPar !== "" || r.holes.length > 0);
+}
+
+function renderNineHoleTable(title, holes) {
+  if (!holes.length) return "";
+  const hasPar = holes.some(h => h.par !== null && h.par !== undefined);
+  const totalStrokes = holes.reduce((sum, h) => sum + (Number(h.strokes) || 0), 0);
+  const totalPar = hasPar ? holes.reduce((sum, h) => sum + (Number(h.par) || 0), 0) : null;
+
+  return `
+    <div class="scorecard-wrap">
+      <div class="scorecard-label">${escapeHtml(title)}</div>
+      <table class="scorecard-table">
+        <thead>
+          <tr>
+            <th>Hole</th>
+            ${holes.map(h => `<th>${escapeHtml(h.holeNum)}</th>`).join("")}
+            <th>Tot</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${hasPar ? `
+            <tr>
+              <td>Par</td>
+              ${holes.map(h => `<td style="color:var(--text-sec);">${escapeHtml(h.par ?? "-")}</td>`).join("")}
+              <td style="color:var(--text-sec);font-weight:700;">${totalPar || "-"}</td>
+            </tr>
+          ` : ""}
+          <tr>
+            <td>Score</td>
+            ${holes.map(h => {
+              const cls = classifyGolfHole(h.strokes, h.par, h.scoreType);
+              return `<td><span class="hole-badge ${cls}">${escapeHtml(h.strokes)}</span></td>`;
+            }).join("")}
+            <td style="font-weight:800;color:#fff;">${totalStrokes || "-"}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  `;
+}
+
+function renderGolferModalBody(entry, rounds, activeRoundIdx) {
+  const c = entry.competitor || {};
+  const pos = c.status?.position?.displayName || entry.pos || "-";
+  const total = typeof c.score === "object" ? (c.score?.displayValue || "-") : (c.score ?? "-");
+  const thru = c.status?.thru ? `Thru ${c.status.thru}` : (c.status?.displayValue || "");
+
+  const summaryTiles = [
+    { lbl: "Pos", val: pos },
+    { lbl: "Total", val: total },
+    ...rounds.map(r => ({
+      lbl: `R${r.roundNum}`,
+      val: r.strokes ? `${r.strokes}${r.toPar && String(r.toPar) !== String(r.strokes) ? ` (${r.toPar})` : ""}` : (r.toPar || "-")
+    }))
+  ];
+
+  const tilesHtml = `
+    <div class="pstat-section-title">Tournament Summary${thru ? ` · ${escapeHtml(thru)}` : ""}</div>
+    <div class="pstat-grid">
+      ${summaryTiles.map(t => `
+        <div class="pstat-tile">
+          <div class="pstat-val">${escapeHtml(t.val)}</div>
+          <div class="pstat-lbl">${escapeHtml(t.lbl)}</div>
+        </div>
+      `).join("")}
+    </div>
+  `;
+
+  if (rounds.length === 0) {
+    return tilesHtml + `<div class="empty" style="padding:18px 8px;">Round-by-round scorecard is not posted yet.</div>`;
+  }
+
+  const idx = Math.max(0, Math.min(activeRoundIdx, rounds.length - 1));
+  const round = rounds[idx];
+
+  const tabsHtml = `
+    <div class="golf-round-tabs">
+      ${rounds.map((r, i) => `
+        <button
+          type="button"
+          class="${i === idx ? "active" : ""}"
+          onclick="window.__switchGolferRound('${escapeHtml(entry.lookupKey)}', ${i})"
+        >R${escapeHtml(r.roundNum)}</button>
+      `).join("")}
+    </div>
+  `;
+
+  let holeHtml = "";
+  if (round.holes.length > 0) {
+    const front9 = round.holes.filter(h => h.holeNum <= 9);
+    const back9 = round.holes.filter(h => h.holeNum >= 10);
+    holeHtml = `
+      ${renderNineHoleTable("Front 9 (Out)", front9)}
+      ${renderNineHoleTable("Back 9 (In)", back9)}
+      <div class="scorecard-legend">
+        <span><span class="hole-badge eagle" style="width:16px;height:16px;font-size:0.6rem;">E</span> Eagle+</span>
+        <span><span class="hole-badge birdie" style="width:16px;height:16px;font-size:0.6rem;">B</span> Birdie</span>
+        <span><span class="hole-badge bogey" style="width:16px;height:16px;font-size:0.6rem;">+</span> Bogey</span>
+        <span><span class="hole-badge double" style="width:16px;height:16px;font-size:0.6rem;">2</span> Double+</span>
+      </div>
+    `;
+  } else {
+    holeHtml = `<div class="empty" style="padding:16px 8px;">Hole-by-hole breakdown for Round ${escapeHtml(round.roundNum)} is not available from ESPN yet.</div>`;
+  }
+
+  return tilesHtml + tabsHtml + holeHtml;
+}
+
+window.__switchGolferRound = function(lookupKey, roundIdx) {
+  const entry = golfLeaderboardLookup.get(lookupKey);
+  if (!entry) return;
+  const rounds = golferRoundCache.get(lookupKey) || normalizeGolfRounds(entry.competitor);
+  pmBodyEl.innerHTML = renderGolferModalBody(entry, rounds, Number(roundIdx));
+};
+
+window.__openGolferRoundModal = async function(lookupKey) {
+  const entry = golfLeaderboardLookup.get(lookupKey);
+  if (!entry) return;
+
+  const c = entry.competitor || {};
+  const name = c.athlete?.displayName || c.athlete?.shortName || "Golfer";
+  const headshot = c.athlete?.headshot?.href || c.athlete?.flag?.href || "";
+  const tourLabel = isGolfMajor(entry.eventTitle) ? "🏆 Major" : getGolfTourLabel(entry.tourPath);
+
+  pmNameEl.textContent = name;
+  pmSubEl.textContent = `${entry.eventTitle} · ${tourLabel}`;
+  if (headshot) {
+    pmAvatarEl.src = headshot;
+    pmAvatarEl.style.display = "block";
+  } else {
+    pmAvatarEl.style.display = "none";
+  }
+
+  playerModalBackdropEl.classList.add("open");
+
+  let rounds = golferRoundCache.get(lookupKey) || normalizeGolfRounds(c);
+  const hasHoles = rounds.some(r => r.holes.length > 0);
+  pmBodyEl.innerHTML = renderGolferModalBody(entry, rounds, Math.max(0, rounds.length - 1));
+
+  if (!hasHoles && entry.eventId && entry.athleteId) {
+    const seasonYear = new Date(entry.eventDate || Date.now()).getFullYear();
+    try {
+      const url = `https://site.web.api.espn.com/apis/site/v2/sports/${entry.tourPath}/leaderboard/${entry.eventId}/playersummary?season=${seasonYear}&player=${entry.athleteId}`;
+      const res = await fetch(url);
+      if (res.ok) {
+        const data = await res.json();
+        const enriched = normalizeGolfRounds(c, data);
+        if (enriched.length > 0) {
+          golferRoundCache.set(lookupKey, enriched);
+          if (playerModalBackdropEl.classList.contains("open")) {
+            pmBodyEl.innerHTML = renderGolferModalBody(entry, enriched, Math.max(0, enriched.length - 1));
+          }
+        }
+      }
+    } catch {}
+  }
 };
 
 /* ---------- IN-APP PLAYER SEASON STATS MODAL ---------- */
@@ -1262,9 +1506,17 @@ function buildNavigation() {
 
 function updateCollegeFilterUI() {
   const league = leagueMap[currentLeague];
-  const show = Boolean(league?.allLabel && currentView === "scores");
-  collegeFilterEl.classList.toggle("visible", show);
-  if (show) collegeAllLabelEl.textContent = league.allLabel;
+  const showCollege = Boolean(league?.allLabel && currentView === "scores");
+  collegeFilterEl.classList.toggle("visible", showCollege);
+  if (showCollege) collegeAllLabelEl.textContent = league.allLabel;
+
+  const showGolf = currentLeague === "golf/pga" && (currentView === "scores" || currentView === "standings");
+  if (golfFilterEl) {
+    golfFilterEl.classList.toggle("visible", showGolf);
+    golfFilterEl.querySelectorAll("button").forEach(b => {
+      b.classList.toggle("active", b.dataset.golfTour === golfTourFilter);
+    });
+  }
 }
 
 function matchesSearch(text) {
@@ -1389,7 +1641,6 @@ function isTop25Event(event) {
     return r && r >= 1 && r <= 25;
   });
 }
-
 /* ---------- STANDINGS & PLAYOFF BRACKET LOGIC ---------- */
 const PREFERRED_STATS = {
   "soccer/eng.1": [
@@ -1436,6 +1687,11 @@ const PREFERRED_STATS = {
   ],
   "golf/pga": [
     { keys: ["cupPoints", "points", "fedexCupPoints"], label: "PTS" },
+    { keys: ["wins"], label: "W" }, { keys: ["topTen", "top10"], label: "T10" },
+    { keys: ["events"], label: "EVTS" }
+  ],
+  "golf/eur": [
+    { keys: ["cupPoints", "points", "raceToDubaiPoints"], label: "PTS" },
     { keys: ["wins"], label: "W" }, { keys: ["topTen", "top10"], label: "T10" },
     { keys: ["events"], label: "EVTS" }
   ],
@@ -1516,12 +1772,13 @@ function renderStandingsCard(group, leaguePath, showLeaguePill = false) {
   if (entries.length === 0) return "";
 
   const cols = pickStandingsColumns(allEntries, leaguePath);
-  const leagueLabel = leagueMap[leaguePath]?.label || "";
+  const leagueLabel = leaguePath === "golf/eur" ? "DP World Tour" : (leagueMap[leaguePath]?.label || "");
+  const favLeagueKey = (leaguePath === "golf/pga" || leaguePath === "golf/eur") ? "golf/pga" : leaguePath;
 
   const rowsHtml = entries.map(entry => {
     const stats = entry.stats || [];
     const meta = getEntryMeta(entry);
-    const isFav = isFavorited(leaguePath, meta.id, [meta.name, meta.fullName, meta.abbr]);
+    const isFav = isFavorited(favLeagueKey, meta.id, [meta.name, meta.fullName, meta.abbr]);
     const rankStat = findStatObj(stats, ["rank", "playoffSeed"]);
     const rankDisplay = rankStat?.displayValue || (allEntries.indexOf(entry) + 1);
     const cellsHtml = cols.map(col => `<td>${escapeHtml(findStatObj(stats, col.keys)?.displayValue ?? "-")}</td>`).join("");
@@ -1547,7 +1804,7 @@ function renderStandingsCard(group, leaguePath, showLeaguePill = false) {
       </div>
       <div class="standings-table-wrap">
         <table class="standings-table">
-          <thead><tr><th>Team / Driver</th>${cols.map(c => `<th>${escapeHtml(c.label)}</th>`).join("")}</tr></thead>
+          <thead><tr><th>Team / Player</th>${cols.map(c => `<th>${escapeHtml(c.label)}</th>`).join("")}</tr></thead>
           <tbody>${rowsHtml}</tbody>
         </table>
       </div>
@@ -1811,7 +2068,31 @@ async function loadStandings(silent = false) {
     return;
   }
   if (!silent) contentEl.innerHTML = `<div class="empty">Loading standings...</div>`;
-  try { renderLeagueStandings(await fetchStandingsGroups(currentLeague, silent), currentLeague); }
+  try {
+    if (currentLeague === "golf/pga") {
+      const tours = golfTourFilter === "pga"
+        ? ["golf/pga"]
+        : golfTourFilter === "eur"
+          ? ["golf/eur"]
+          : ["golf/pga", "golf/eur"];
+      const results = await Promise.allSettled(tours.map(async tp => ({ tp, groups: await fetchStandingsGroups(tp, silent) })));
+      const cards = [];
+      results.forEach(r => {
+        if (r.status !== "fulfilled") return;
+        const { tp, groups } = r.value;
+        groups.forEach(g => {
+          const title = tp === "golf/eur" && !g.title.toLowerCase().includes("dubai") && !g.title.toLowerCase().includes("dp")
+            ? `DP World Tour · ${g.title}`
+            : g.title;
+          const html = renderStandingsCard({ ...g, title }, tp, false);
+          if (html) cards.push(html);
+        });
+      });
+      contentEl.innerHTML = cards.length ? cards.join("") : `<div class="empty">Standings are not available right now.</div>`;
+      return;
+    }
+    renderLeagueStandings(await fetchStandingsGroups(currentLeague, silent), currentLeague);
+  }
   catch { if (!silent) contentEl.innerHTML = `<div class="empty">Could not load standings right now. Try refreshing.</div>`; }
 }
 
@@ -1836,7 +2117,7 @@ async function loadCombinedStandings(silent = false) {
   const activeLeagues = getActiveFavLeagues();
   if (activeLeagues.length === 0) {
     lastCombinedStandings = [];
-    contentEl.innerHTML = `<div class="empty">Pin a few teams or drivers first to see their conference and league tables here.</div>`;
+    contentEl.innerHTML = `<div class="empty">Pin a few teams or players first to see their conference and league tables here.</div>`;
     return;
   }
   if (!silent) contentEl.innerHTML = `<div class="empty">Loading standings for your pinned teams...</div>`;
@@ -2024,7 +2305,8 @@ async function hydrateRecapSlot(drawerEl, data, leaguePath, eventId, fallbackEve
         if (w.length >= 4 && !/^(grand|prix|open|championship|tour|202\d)$/i.test(w)) keywords.push(w);
       });
     }
-    const leagueArticles = await fetchEspnLeagueNews(leaguePath);
+    const newsPath = leaguePath === "golf/eur" ? "golf/pga" : leaguePath;
+    const leagueArticles = await fetchEspnLeagueNews(newsPath);
     candidate = pickBestEspnArticle(leagueArticles, keywords);
   }
 
@@ -2222,8 +2504,6 @@ function renderCourtHtml(data) {
   const lastPlay = plays[plays.length - 1];
   const validCoord = (c) => c && typeof c.x === "number" && typeof c.y === "number" && Math.abs(c.x) < 1000 && Math.abs(c.y) < 1000;
 
-  // Map ESPN half-court coords (x: 0..50 width, y: 0..47 from basket) onto a full 120x64 horizontal court.
-  // Away attacks Right hoop (111, 32); Home attacks Left hoop (9, 32).
   const mapCourtPoint = (coord, isAway) => {
     const distFromRim = Math.min(47, Math.max(0, Math.abs(coord.y)));
     const lat = Math.min(50, Math.max(0, coord.x));
@@ -3316,9 +3596,11 @@ function renderTeamCard(event, leaguePath, showLeaguePill = false, showEventDate
   };
 }
 
-function renderLeaderboardCard(event, leaguePath, onlyPinned = false) {
+function renderLeaderboardCard(event, leaguePath, onlyPinned = false, sourceTourPath = "") {
   const isF1 = leaguePath === "racing/f1";
-  const leagueLabel = leagueMap[leaguePath]?.label || "";
+  const isGolf = leaguePath === "golf/pga" || leaguePath === "golf/eur";
+  const actualTourPath = sourceTourPath || leaguePath;
+  const leagueLabel = isGolf ? getGolfTourLabel(actualTourPath) : (leagueMap[leaguePath]?.label || "");
   const comps = event.competitions || [];
 
   let activeIdx = 0;
@@ -3328,7 +3610,10 @@ function renderLeaderboardCard(event, leaguePath, onlyPinned = false) {
   }
   const comp = comps[activeIdx] || comps[0];
   const allSorted = (comp?.competitors || []).slice().sort((a, b) => (a.order ?? a.sortOrder ?? 999) - (b.order ?? b.sortOrder ?? 999));
-  const maxRows = isF1 ? Math.max(22, allSorted.length) : 15;
+
+  const cacheKey = `${actualTourPath}:${event.id}`;
+  const isExpanded = expandedLeaderboards.has(cacheKey);
+  const maxRows = isF1 ? Math.max(22, allSorted.length) : (isExpanded ? allSorted.length : 15);
 
   const sessionTabsHtml = (isF1 && comps.length > 1)
     ? `
@@ -3352,9 +3637,10 @@ function renderLeaderboardCard(event, leaguePath, onlyPinned = false) {
   const statusText = comp?.status?.type?.shortDetail || event.status?.type?.shortDetail || "";
   const isLive = state === "in";
   const watchHtml = renderWatchPills(comp);
-  const dkHtml = renderDraftKingsPill(comp, leaguePath, state);
+  const dkHtml = renderDraftKingsPill(comp, actualTourPath, state);
   const eventTitle = event.name || event.shortName || "Event";
-  const redditHtml = renderRedditPills(leaguePath, "", "", event.shortName || event.name || "");
+  const isMajor = isGolf && isGolfMajor(eventTitle);
+  const redditHtml = renderRedditPills(isGolf ? "golf/pga" : leaguePath, "", "", event.shortName || event.name || "");
 
   const eventMatches = matchesSearch(eventTitle);
   const pinnedItems = [];
@@ -3364,28 +3650,58 @@ function renderLeaderboardCard(event, leaguePath, onlyPinned = false) {
     const id = c.athlete?.id || "";
     const name = c.athlete?.displayName || c.athlete?.shortName || "TBD";
     const driverTeam = isF1 ? getF1DriverTeam(c, name) : "";
-    const starred = isFavorited(leaguePath, id, [name, c.athlete?.shortName, driverTeam]);
+    const favLeagueKey = isGolf ? "golf/pga" : leaguePath;
+    const starred = isFavorited(favLeagueKey, id, [name, c.athlete?.shortName, driverTeam]);
     if (searchQuery && !eventMatches && !matchesSearch(`${name} ${driverTeam}`)) return;
     const item = { c, idx, id, name, driverTeam, starred };
     if (starred) pinnedItems.push(item);
     else if (!onlyPinned && (searchQuery || regularItems.length < maxRows)) regularItems.push(item);
   });
 
-  if (onlyPinned && pinnedItems.length === 0) return { isPinned: false, state, html: "" };
-  if (searchQuery && pinnedItems.length === 0 && regularItems.length === 0) return { isPinned: false, state, html: "" };
+  if (onlyPinned && pinnedItems.length === 0) return { isPinned: false, state, isMajor, html: "" };
+  if (searchQuery && pinnedItems.length === 0 && regularItems.length === 0) return { isPinned: false, state, isMajor, html: "" };
 
   const displayList = onlyPinned ? pinnedItems : [...pinnedItems, ...regularItems];
+  const hiddenCount = (!onlyPinned && !searchQuery && isGolf)
+    ? Math.max(0, allSorted.length - displayList.length)
+    : 0;
+
   const rowsHtml = displayList.length > 0
     ? displayList.map(({ c, idx, id, name, driverTeam, starred }) => {
         const pos = c.status?.position?.displayName || (idx + 1);
         const score = typeof c.score === "object" ? (c.score?.displayValue || "") : (c.score ?? "");
+        const favLeagueKey = isGolf ? "golf/pga" : leaguePath;
+
+        let nameHtml = `<span class="team-name" style="font-size:0.92rem;">${escapeHtml(name)}</span>`;
+        let thruHtml = "";
+
+        if (isGolf) {
+          const lookupKey = `${actualTourPath}:${event.id}:${id || idx}`;
+          golfLeaderboardLookup.set(lookupKey, {
+            lookupKey,
+            tourPath: actualTourPath,
+            eventId: event.id,
+            eventTitle,
+            eventDate: event.date,
+            athleteId: id,
+            pos,
+            competitor: c
+          });
+          nameHtml = `<button type="button" class="golfer-name-btn" onclick="event.stopPropagation(); window.__openGolferRoundModal('${escapeHtml(lookupKey)}')">${escapeHtml(name)}</button>`;
+          const thruVal = c.status?.thru;
+          if (thruVal !== undefined && thruVal !== null && thruVal !== "") {
+            thruHtml = `<span class="golfer-thru">${thruVal === 18 ? "F" : `(${escapeHtml(thruVal)})`}</span>`;
+          }
+        }
+
         return `
           <div class="leader-row ${starred ? "pinned-leader" : ""}">
             <div class="team-info">
-              <button type="button" class="star-btn ${starred ? "starred" : ""}" data-league="${leaguePath}" data-fav-id="${escapeHtml(id)}" data-fav-name="${escapeHtml(name)}" data-fav-full="${escapeHtml(name)}" aria-label="Pin ${escapeHtml(name)}">${starred ? "★" : "☆"}</button>
+              <button type="button" class="star-btn ${starred ? "starred" : ""}" data-league="${favLeagueKey}" data-fav-id="${escapeHtml(id)}" data-fav-name="${escapeHtml(name)}" data-fav-full="${escapeHtml(name)}" aria-label="Pin ${escapeHtml(name)}">${starred ? "★" : "☆"}</button>
               <span class="pos">${escapeHtml(pos)}</span>
-              <span class="team-name" style="font-size:0.92rem;">${escapeHtml(name)}</span>
+              ${nameHtml}
               ${driverTeam ? `<span class="driver-team">${escapeHtml(driverTeam)}</span>` : ""}
+              ${thruHtml}
             </div>
             <div class="score" style="font-size:0.95rem;">${escapeHtml(score)}</div>
           </div>
@@ -3393,26 +3709,32 @@ function renderLeaderboardCard(event, leaguePath, onlyPinned = false) {
       }).join("")
     : `<div class="empty" style="padding:12px 0;">Session results not posted yet.</div>`;
 
-  const cacheKey = `${leaguePath}:${event.id}`;
+  const showMoreBtnHtml = (isGolf && !onlyPinned && !searchQuery && allSorted.length > 15)
+    ? `<button type="button" class="show-more-lb-btn" onclick="event.stopPropagation(); window.__toggleLeaderboardExpand('${escapeHtml(cacheKey)}')">${isExpanded ? "Show Top 15 ▴" : `Show Full Leaderboard (+${hiddenCount} more) ▾`}</button>`
+    : "";
+
   const isRecapOpen = openLeaderboardRecaps.has(cacheKey);
   const cachedRecapHtml = recapCache.get(cacheKey) || `<div class="recap-slot"><div class="empty" style="padding:18px 8px;">Loading ESPN recap...</div></div>`;
 
   return {
     isPinned: pinnedItems.length > 0,
     state,
+    isMajor,
     eventTime: new Date(event.date || 0).getTime() || 0,
     html: `
-      <div class="game-card ${pinnedItems.length > 0 ? "pinned" : ""}" data-event-id="${escapeHtml(event.id)}" data-league="${leaguePath}" data-event-name="${escapeHtml(eventTitle)}" data-state="${state}">
+      <div class="game-card ${isMajor ? "major-card" : (pinnedItems.length > 0 ? "pinned" : "")}" data-event-id="${escapeHtml(event.id)}" data-league="${escapeHtml(actualTourPath)}" data-event-name="${escapeHtml(eventTitle)}" data-state="${state}">
         <div class="event-title">${escapeHtml(eventTitle)}</div>
         ${sessionTabsHtml}
         <div class="status-row">
           <div class="status-left">
-            ${onlyPinned ? `<span class="league-pill">${leagueLabel}</span>` : ""}
+            ${isMajor ? `<span class="major-pill">🏆 MAJOR</span>` : ""}
+            ${(onlyPinned || isGolf) ? `<span class="league-pill">${escapeHtml(leagueLabel)}</span>` : ""}
             <div class="status ${isLive ? "live" : ""}">${isLive ? "● " : ""}${escapeHtml(statusText)}</div>
           </div>
           ${pinnedItems.length > 0 && !onlyPinned ? `<span class="pinned-badge">★ ${pinnedItems.length} PINNED</span>` : ""}
         </div>
         ${rowsHtml}
+        ${showMoreBtnHtml}
         <div class="card-footer">
           <div class="watch-list">${watchHtml}${dkHtml}${redditHtml}</div>
           <button type="button" class="lb-recap-btn" onclick="event.stopPropagation(); window.__toggleLeaderboardRecap(this)">${isRecapOpen ? "Hide Recap ▴" : "ESPN Recap ▾"}</button>
@@ -3459,9 +3781,12 @@ function renderCurrentScoreboard() {
   }
 
   if (league.type === "leaderboard") {
-    const allCards = eventsToShow.map(ev => renderLeaderboardCard(ev, currentLeague, false)).filter(c => c.html);
+    const allCards = eventsToShow
+      .map(ev => renderLeaderboardCard(ev, currentLeague, false, ev.__tourPath || currentLeague))
+      .filter(c => c.html);
     updateStatusCounts(allCards);
     const filtered = filterCardsByStatus(allCards);
+    filtered.sort((a, b) => Number(b.isMajor || false) - Number(a.isMajor || false) || getStatePriority(a.state) - getStatePriority(b.state));
     contentEl.innerHTML = filtered.length
       ? filtered.map(c => c.html).join("")
       : `<div class="empty">${getEmptyStatusMessage()}</div>`;
@@ -3500,23 +3825,19 @@ function isEventToday(ev) {
 function pickBestEventForTeam(events) {
   if (!events || events.length === 0) return null;
 
-  // 1. Live game right now
   const liveEvents = events.filter(ev => getEventState(ev) === "in");
   if (liveEvents.length > 0) return liveEvents[0];
 
-  // 2. Upcoming game scheduled for today
   const upcomingToday = events
     .filter(ev => getEventState(ev) === "pre" && isEventToday(ev))
     .sort((a, b) => new Date(a.date || 0) - new Date(b.date || 0));
   if (upcomingToday.length > 0) return upcomingToday[0];
 
-  // 3. Most recent completed game
   const postEvents = events
     .filter(ev => getEventState(ev) === "post")
     .sort((a, b) => new Date(b.date || 0) - new Date(a.date || 0));
   if (postEvents.length > 0) return postEvents[0];
 
-  // 4. Fallback: next upcoming game if no completed games exist
   const preEvents = events
     .filter(ev => getEventState(ev) === "pre")
     .sort((a, b) => new Date(a.date || 0) - new Date(b.date || 0));
@@ -3576,7 +3897,7 @@ function renderCombinedScoreboard() {
   const matchedCards = [];
   lastCombinedItems.forEach(({ league, event }) => {
     const card = league.type === "leaderboard"
-      ? renderLeaderboardCard(event, league.path, true)
+      ? renderLeaderboardCard(event, league.path, true, event.__tourPath || league.path)
       : renderTeamCard(event, league.path, true, true);
     if (card.isPinned && card.html) {
       matchedCards.push(card);
@@ -3622,6 +3943,17 @@ async function loadCombinedScores(silent = false) {
   const [todayResults] = await Promise.all([
     Promise.allSettled(
       activeLeagues.map(async league => {
+        if (league.path === "golf/pga") {
+          const [pgaRes, eurRes] = await Promise.allSettled([
+            fetch(getScoreboardUrl({ path: "golf/pga", type: "leaderboard" }, true)).then(r => r.json()),
+            fetch(getScoreboardUrl({ path: "golf/eur", type: "leaderboard" }, true)).then(r => r.json())
+          ]);
+          const merged = [
+            ...(pgaRes.status === "fulfilled" ? (pgaRes.value.events || []).map(ev => ({ ...ev, __tourPath: "golf/pga" })) : []),
+            ...(eurRes.status === "fulfilled" ? (eurRes.value.events || []).map(ev => ({ ...ev, __tourPath: "golf/eur" })) : [])
+          ];
+          return { league, events: deduplicateGolfEvents(merged.map(ev => ({ event: ev }))).map(x => x.event) };
+        }
         const res = await fetch(getScoreboardUrl(league, true));
         const data = await res.json();
         return { league, events: data.events || [] };
@@ -3716,13 +4048,13 @@ function renderAllLiveScoreboard() {
 
     const cards = liveEvents.map((ev, idx) => {
       const card = league.type === "leaderboard"
-        ? renderLeaderboardCard(ev, league.path, false)
+        ? renderLeaderboardCard(ev, league.path, false, ev.__tourPath || league.path)
         : renderTeamCard(ev, league.path, false);
       return { ...card, idx };
     }).filter(c => c.html && c.state === "in");
 
     if (cards.length === 0) return;
-    cards.sort((a, b) => Number(b.isPinned) - Number(a.isPinned) || a.idx - b.idx);
+    cards.sort((a, b) => Number(b.isMajor || false) - Number(a.isMajor || false) || Number(b.isPinned) - Number(a.isPinned) || a.idx - b.idx);
 
     sectionsHtml.push(`
       <div class="live-sport-header">
@@ -3748,6 +4080,17 @@ async function loadAllLiveScores(silent = false) {
   const [results] = await Promise.all([
     Promise.allSettled(
       ordered.map(async league => {
+        if (league.path === "golf/pga") {
+          const [pgaRes, eurRes] = await Promise.allSettled([
+            fetch(getScoreboardUrl({ path: "golf/pga", type: "leaderboard" }, true)).then(r => r.json()),
+            fetch(getScoreboardUrl({ path: "golf/eur", type: "leaderboard" }, true)).then(r => r.json())
+          ]);
+          const merged = [
+            ...(pgaRes.status === "fulfilled" ? (pgaRes.value.events || []).map(ev => ({ ...ev, __tourPath: "golf/pga" })) : []),
+            ...(eurRes.status === "fulfilled" ? (eurRes.value.events || []).map(ev => ({ ...ev, __tourPath: "golf/eur" })) : [])
+          ];
+          return { league, events: deduplicateGolfEvents(merged.map(ev => ({ event: ev }))).map(x => x.event) };
+        }
         const res = await fetch(getScoreboardUrl(league, true));
         const data = await res.json();
         return { league, events: data.events || [] };
@@ -3772,6 +4115,29 @@ async function loadScores(silent = false) {
   const league = leagueMap[currentLeague];
   if (!silent) contentEl.innerHTML = `<div class="empty">Loading scores...</div>`;
   try {
+    if (currentLeague === "golf/pga") {
+      const tours = golfTourFilter === "pga"
+        ? [{ path: "golf/pga", type: "leaderboard" }]
+        : golfTourFilter === "eur"
+          ? [{ path: "golf/eur", type: "leaderboard" }]
+          : [{ path: "golf/pga", type: "leaderboard" }, { path: "golf/eur", type: "leaderboard" }];
+
+      const [results] = await Promise.all([
+        Promise.allSettled(tours.map(async t => {
+          const res = await fetch(getScoreboardUrl(t));
+          const data = await res.json();
+          return (data.events || []).map(ev => ({ ...ev, __tourPath: t.path }));
+        })),
+        silent ? refreshOpenDrawerSummaries() : Promise.resolve()
+      ]);
+
+      const combined = [];
+      results.forEach(r => { if (r.status === "fulfilled") combined.push(...r.value); });
+      lastEvents = deduplicateGolfEvents(combined.map(ev => ({ event: ev }))).map(x => x.event);
+      renderCurrentScoreboard();
+      return;
+    }
+
     const [res] = await Promise.all([
       fetch(getScoreboardUrl(league)),
       silent ? refreshOpenDrawerSummaries() : Promise.resolve()
@@ -4393,6 +4759,7 @@ function applySearchToCurrentView() {
   } else if (currentView === "standings") {
     if (standingsMode === "bracket") return;
     if (currentLeague === "my-teams") renderCombinedStandingsList();
+    else if (currentLeague === "golf/pga") loadStandings(true);
     else {
       const cached = standingsCache.get(currentLeague);
       if (cached) renderLeagueStandings(cached, currentLeague);
@@ -4423,6 +4790,7 @@ async function triggerManualRefresh() {
   refreshBtnEl.classList.add("spinning");
   ytChannelCache.clear();
   playerStatsCache.clear();
+  golferRoundCache.clear();
   articleBodyCache.clear();
   recapCache.clear();
   espnLeagueNewsCache.clear();
@@ -4601,6 +4969,16 @@ document.getElementById("college-filter-tabs").addEventListener("click", (e) => 
   renderCurrentScoreboard();
 });
 
+document.getElementById("golf-filter-tabs").addEventListener("click", (e) => {
+  const btn = e.target.closest("button");
+  if (!btn) return;
+  golfTourFilter = btn.dataset.golfTour;
+  document.querySelectorAll("#golf-filter-tabs button").forEach(b => {
+    b.classList.toggle("active", b.dataset.golfTour === golfTourFilter);
+  });
+  loadCurrentView(false);
+});
+
 document.getElementById("fav-toggle-btn").addEventListener("click", (e) => {
   const isOpen = favPanelEl.classList.toggle("open");
   e.target.classList.toggle("active", isOpen);
@@ -4639,7 +5017,9 @@ contentEl.addEventListener("click", (e) => {
     e.target.closest(".recap-story a") ||
     e.target.closest(".recap-ext-link") ||
     e.target.closest(".lb-recap-btn") ||
-    e.target.closest(".team-name-btn")
+    e.target.closest(".team-name-btn") ||
+    e.target.closest(".golfer-name-btn") ||
+    e.target.closest(".show-more-lb-btn")
   ) return;
 
   const starBtn = e.target.closest(".star-btn");
