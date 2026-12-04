@@ -1391,3 +1391,165 @@ h1 { font-size: 1.7rem; font-weight: 800; letter-spacing: -0.03em; margin: 0; }
 
 .empty { color: var(--text-sec); text-align: center; padding: 36px 16px; line-height: 1.5; font-size: 0.92rem; }
 .quiet-note { font-size: 0.78rem; color: var(--text-dim); text-align: center; padding: 8px 0 4px; }
+
+/* Golf Tour Toggle, Major Badge, Show More & Hole-by-Hole Scorecard */
+.golf-filter { display: none; margin-bottom: 14px; }
+.golf-filter.visible { display: block; }
+
+.game-card.major-card {
+  border-color: rgba(255, 214, 10, 0.55);
+  box-shadow: 0 0 0 1px rgba(255, 214, 10, 0.14) inset;
+}
+.major-pill {
+  background: rgba(255, 214, 10, 0.18);
+  color: var(--gold);
+  border: 1px solid rgba(255, 214, 10, 0.4);
+  font-size: 0.66rem;
+  font-weight: 800;
+  padding: 2px 7px;
+  border-radius: 6px;
+  letter-spacing: 0.04em;
+  flex-shrink: 0;
+}
+
+.golfer-name-btn {
+  background: transparent;
+  border: none;
+  padding: 0;
+  margin: 0;
+  color: var(--text);
+  font-family: inherit;
+  font-size: 0.92rem;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.golfer-name-btn:hover { color: #64d2ff; text-decoration: underline; text-underline-offset: 2px; }
+.golfer-thru {
+  font-size: 0.72rem;
+  color: var(--text-sec);
+  font-weight: 600;
+  margin-left: 6px;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.show-more-lb-btn {
+  width: 100%;
+  margin-top: 8px;
+  padding: 9px 12px;
+  background: var(--surface-2);
+  color: #64d2ff;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  cursor: pointer;
+  font-family: inherit;
+}
+.show-more-lb-btn:active { opacity: 0.75; }
+
+/* Golfer Round & Hole-by-Hole Scorecard */
+.golf-round-tabs {
+  display: flex;
+  gap: 5px;
+  background: #000;
+  padding: 3px;
+  border-radius: 9px;
+  margin: 10px 0 12px;
+}
+.golf-round-tabs button {
+  flex: 1;
+  background: transparent;
+  color: var(--text-sec);
+  border: none;
+  padding: 7px 6px;
+  border-radius: 7px;
+  font-size: 0.76rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.golf-round-tabs button.active { background: var(--accent); color: #fff; }
+
+.scorecard-wrap {
+  background: #111113;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 8px;
+  margin-bottom: 10px;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+.scorecard-label {
+  font-size: 0.68rem;
+  font-weight: 800;
+  color: var(--text-sec);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  margin-bottom: 6px;
+}
+.scorecard-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.76rem;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+.scorecard-table th, .scorecard-table td {
+  padding: 5px 3px;
+  border-bottom: 1px solid var(--border);
+}
+.scorecard-table tr:last-child td { border-bottom: none; }
+.scorecard-table th { color: var(--text-sec); font-size: 0.68rem; font-weight: 700; }
+.scorecard-table td:first-child, .scorecard-table th:first-child {
+  text-align: left;
+  color: var(--text-sec);
+  font-weight: 700;
+  padding-right: 6px;
+}
+.hole-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  font-weight: 800;
+  font-size: 0.76rem;
+  line-height: 1;
+}
+.hole-badge.eagle {
+  border-radius: 999px;
+  background: rgba(255, 214, 10, 0.22);
+  color: var(--gold);
+  border: 2px double var(--gold);
+}
+.hole-badge.birdie {
+  border-radius: 999px;
+  background: rgba(48, 209, 88, 0.2);
+  color: var(--green);
+  border: 1.5px solid var(--green);
+}
+.hole-badge.bogey {
+  border-radius: 4px;
+  background: rgba(255, 69, 58, 0.16);
+  color: #ff6961;
+  border: 1.5px solid #ff6961;
+}
+.hole-badge.double {
+  border-radius: 4px;
+  background: rgba(255, 69, 58, 0.3);
+  color: #ffffff;
+  border: 2px double var(--live);
+}
+.scorecard-legend {
+  display: flex;
+  justify-content: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 0.68rem;
+  color: var(--text-sec);
+  margin-top: 6px;
+}
