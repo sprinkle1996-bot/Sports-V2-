@@ -662,6 +662,10 @@ window.__openNewsModal = async function(idx) {
   const article = displayedNewsArticles[Number(idx)];
   if (!article) return;
 
+  if (article.espnObj) {
+    openEspnArticleInApp(article.espnObj, article.leagueLabel || "ESPN");
+    return;
+  }
   if (isEspnArticleUrl(article.link)) {
     openEspnArticleInApp(article, article.leagueLabel || "ESPN");
     return;
@@ -4575,7 +4579,7 @@ window.__switchTeamTab = async function(tab) {
   }
 };
 
-/* ---------- MULTI-SOURCE RSS NEWS (OPENS IN-APP) ---------- */
+/* ---------- MULTI-SOURCE NEWS (ESPN DIRECT + RSS, OPENS IN-APP) ---------- */
 async function fetchRssFeed(feed, leagueLabel) {
   const apiUrl = `https://api.rss2json.com/v1/api.json?rss_url=${encodeURIComponent(feed.url)}`;
   const res = await fetch(apiUrl);
@@ -4594,6 +4598,46 @@ async function fetchRssFeed(feed, leagueLabel) {
       leagueLabel
     }))
     .filter(item => !isGamblingAd(item));
+}
+
+function mapEspnArticleToNewsItem(a, leagueLabel) {
+  return {
+    title: stripHtml(a.headline || "Untitled"),
+    description: stripHtml(a.description || "").slice(0, 180),
+    contentHtml: a.story || a.description || "",
+    link: toHttps(a.links?.web?.href || ""),
+    pubDate: a.published || a.lastModified || "",
+    image: a.images?.[0]?.url || "",
+    source: "ESPN",
+    leagueLabel,
+    espnObj: a
+  };
+}
+
+function articleMatchesFav(textBlob, fav) {
+  const full = (fav?.name || "").trim().toLowerCase();
+  if (!full) return false;
+  if (textBlob.includes(full)) return true;
+
+  const ignore = new Set(["the", "and", "state", "city", "united", "fc", "sc", "cf", "ac", "real", "new", "san", "los", "las", "st", "saint", "north", "south", "east", "west", "bay", "university", "college", "tech"]);
+  const tokens = full.split(/[\s\-.'’]+/).filter(w => w.length >= 4 && !ignore.has(w));
+  if (tokens.length === 0) return false;
+  const primary = tokens[tokens.length - 1];
+  return textBlob.includes(primary) || tokens.some(t => t.length >= 5 && textBlob.includes(t));
+}
+
+async function fetchEspnTeamNews(leaguePath, teamId, leagueLabel) {
+  try {
+    const res = await fetch(`https://site.api.espn.com/apis/site/v2/sports/${leaguePath}/news?team=${encodeURIComponent(teamId)}&limit=10`);
+    if (!res.ok) return [];
+    const data = await res.json();
+    return (data.articles || [])
+      .filter(a => (a?.type || "").toLowerCase() !== "media")
+      .map(a => mapEspnArticleToNewsItem(a, leagueLabel))
+      .filter(item => !isGamblingAd(item));
+  } catch {
+    return [];
+  }
 }
 
 function renderNewsCard(article, idx, showLeaguePill = false) {
@@ -4627,7 +4671,16 @@ function renderNewsList(showLeaguePill) {
 async function loadNews(silent = false) {
   const league = leagueMap[currentLeague];
   if (!silent) contentEl.innerHTML = `<div class="empty">Loading news...</div>`;
-  const results = await Promise.allSettled((league.rss || []).map(feed => fetchRssFeed(feed, league.label)));
+
+  const espnJob = fetchEspnLeagueNews(league.path).then(list =>
+    list
+      .filter(a => (a?.type || "").toLowerCase() !== "media")
+      .map(a => mapEspnArticleToNewsItem(a, league.label))
+      .filter(item => !isGamblingAd(item))
+  );
+  const rssJobs = (league.rss || []).map(feed => fetchRssFeed(feed, league.label));
+
+  const results = await Promise.allSettled([espnJob, ...rssJobs]);
   const seen = new Set();
   const articles = [];
   results.forEach(r => {
@@ -4650,27 +4703,69 @@ async function loadCombinedNews(silent = false) {
     return;
   }
   if (!silent) contentEl.innerHTML = `<div class="empty">Loading news for your pinned teams...</div>`;
-  const jobs = [];
+
+  const directJobs = [];
+  const filterJobs = [];
+
   activeLeagues.forEach(league => {
-    (league.rss || []).forEach(feed => jobs.push(fetchRssFeed(feed, league.label).then(items => ({ league, items }))));
+    const favs = getLeagueFavs(league.path);
+    const unmappedFavs = [];
+
+    favs.forEach(fav => {
+      if (league.type === "team" && fav.id) {
+        directJobs.push(fetchEspnTeamNews(league.path, fav.id, league.label));
+      } else {
+        unmappedFavs.push(fav);
+      }
+    });
+
+    if (unmappedFavs.length > 0) {
+      filterJobs.push(
+        fetchEspnLeagueNews(league.path).then(list => ({
+          favs: unmappedFavs,
+          items: list
+            .filter(a => (a?.type || "").toLowerCase() !== "media")
+            .map(a => mapEspnArticleToNewsItem(a, league.label))
+            .filter(item => !isGamblingAd(item))
+        }))
+      );
+      (league.rss || []).forEach(feed => {
+        filterJobs.push(
+          fetchRssFeed(feed, league.label).then(items => ({ favs: unmappedFavs, items }))
+        );
+      });
+    }
   });
-  const results = await Promise.allSettled(jobs);
+
+  const [directResults, filterResults] = await Promise.all([
+    Promise.allSettled(directJobs),
+    Promise.allSettled(filterJobs)
+  ]);
+
   const seen = new Set();
   const matched = [];
-  results.forEach(r => {
+  const addItem = (item) => {
+    const key = item.link || item.title;
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    matched.push(item);
+  };
+
+  directResults.forEach(r => {
+    if (r.status === "fulfilled") r.value.forEach(addItem);
+  });
+
+  filterResults.forEach(r => {
     if (r.status !== "fulfilled") return;
-    const { league, items } = r.value;
-    const favs = getLeagueFavs(league.path);
+    const { favs, items } = r.value;
     items.forEach(item => {
-      const key = item.link || item.title;
-      if (seen.has(key)) return;
       const textBlob = `${item.title} ${item.description}`.toLowerCase();
-      if (favs.some(fav => fav.name && textBlob.includes(fav.name.trim().toLowerCase()))) {
-        seen.add(key);
-        matched.push(item);
+      if (favs.some(fav => articleMatchesFav(textBlob, fav))) {
+        addItem(item);
       }
     });
   });
+
   matched.sort((a, b) => new Date(b.pubDate || 0) - new Date(a.pubDate || 0));
   lastNewsArticles = matched;
   renderNewsList(true);
