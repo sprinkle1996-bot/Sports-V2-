@@ -58,6 +58,7 @@
 
 const STORAGE_KEY = "sportsHubFavorites_v1";
 const LEAGUE_ORDER_KEY = "sportsHubLeagueOrder_v1";
+const NEWS_WORKER_URL = "https://sportshub-news.sprinkle1996.workers.dev";
 const PLAYOFF_LEAGUES = new Set([
   "football/college-football",
   "football/nfl",
@@ -117,6 +118,7 @@ const LEAGUES = [
       { name: "NBC Sports", id: "UCqZQlzSHbVJrwrn5XvzrzcA" }
     ],
     rss: [
+      { source: "ProFootballTalk", url: "https://profootballtalk.nbcsports.com/feed/" },
       { source: "CBS Sports", url: "https://www.cbssports.com/rss/headlines/nfl/" },
       { source: "Yahoo Sports", url: "https://sports.yahoo.com/nfl/rss.xml" }
     ]
@@ -128,8 +130,9 @@ const LEAGUES = [
       { name: "NBC Sports", id: "UCqZQlzSHbVJrwrn5XvzrzcA" }
     ],
     rss: [
+      { source: "The Guardian", url: "https://www.theguardian.com/football/premierleague/rss" },
       { source: "BBC Sport", url: "https://feeds.bbci.co.uk/sport/football/premier-league/rss.xml" },
-      { source: "CBS Sports", url: "https://www.cbssports.com/rss/headlines/soccer/" }
+      { source: "Sky Sports", url: "https://www.skysports.com/rss/0,20514,11095,00.xml" }
     ]
   },
   {
@@ -139,6 +142,7 @@ const LEAGUES = [
       { name: "CBS Sports", id: "UCja8sZ2T4ylIqjggA1Zuukg" }
     ],
     rss: [
+      { source: "The Guardian", url: "https://www.theguardian.com/football/championsleague/rss" },
       { source: "BBC Sport", url: "https://feeds.bbci.co.uk/sport/football/champions-league/rss.xml" },
       { source: "CBS Sports", url: "https://www.cbssports.com/rss/headlines/soccer/" }
     ]
@@ -150,8 +154,9 @@ const LEAGUES = [
       { name: "Formula 1", id: "UCB_qr75-ydFVKSF9Dmo6izg" }
     ],
     rss: [
-      { source: "BBC Sport", url: "https://feeds.bbci.co.uk/sport/formula1/rss.xml" },
-      { source: "Yahoo Sports", url: "https://sports.yahoo.com/f1/rss.xml" }
+      { source: "Formula 1", url: "https://www.formula1.com/content/fom-website/en/latest/all.xml" },
+      { source: "The Race", url: "https://www.the-race.com/rss" },
+      { source: "BBC Sport", url: "https://feeds.bbci.co.uk/sport/formula1/rss.xml" }
     ]
   },
   {
@@ -165,7 +170,8 @@ const LEAGUES = [
       { name: "PGA TOUR", id: "UCKwGZZMrhNYKzucCtTPY2Nw" }
     ],
     rss: [
-      { source: "CBS Sports", url: "https://www.cbssports.com/rss/headlines/golf/" },
+      { source: "GOLF.com", url: "https://golf.com/feed" },
+      { source: "The Guardian", url: "https://www.theguardian.com/sport/golf/rss" },
       { source: "BBC Sport", url: "https://feeds.bbci.co.uk/sport/golf/rss.xml" }
     ]
   },
@@ -176,6 +182,7 @@ const LEAGUES = [
       { name: "NHL", id: "UCqFMzb-4AUf6WAIbl132QKA" }
     ],
     rss: [
+      { source: "The Guardian", url: "https://www.theguardian.com/sport/nhl/rss" },
       { source: "CBS Sports", url: "https://www.cbssports.com/rss/headlines/nhl/" },
       { source: "Yahoo Sports", url: "https://sports.yahoo.com/nhl/rss.xml" }
     ]
@@ -187,6 +194,7 @@ const LEAGUES = [
       { name: "NBA", id: "UCWJ2lWNubArHWmf3FIHbfcQ" }
     ],
     rss: [
+      { source: "The Guardian", url: "https://www.theguardian.com/sport/nba/rss" },
       { source: "CBS Sports", url: "https://www.cbssports.com/rss/headlines/nba/" },
       { source: "Yahoo Sports", url: "https://sports.yahoo.com/nba/rss.xml" }
     ]
@@ -198,6 +206,7 @@ const LEAGUES = [
       { name: "MLB", id: "UCoLrcjPV5PbUrUyXq5mjc_A" }
     ],
     rss: [
+      { source: "MLB Trade Rumors", url: "https://www.mlbtraderumors.com/feed" },
       { source: "CBS Sports", url: "https://www.cbssports.com/rss/headlines/mlb/" },
       { source: "Yahoo Sports", url: "https://sports.yahoo.com/mlb/rss.xml" }
     ]
@@ -210,6 +219,7 @@ const LEAGUES = [
     ],
     rss: [
       { source: "ESPNcricinfo", url: "https://www.espncricinfo.com/rss/content/story/feeds/6.xml" },
+      { source: "The Guardian", url: "https://www.theguardian.com/sport/cricket/rss" },
       { source: "BBC Sport", url: "https://feeds.bbci.co.uk/sport/cricket/rss.xml" }
     ]
   }
@@ -679,19 +689,23 @@ window.__openNewsModal = async function(idx) {
   const rssPlainLen = stripHtml(rssHtml).length;
   const fallbackText = article.description || "";
 
-  const renderBody = (storyHtml, statusMsg = "") => `
-    ${article.image ? `<img class="news-reader-hero" src="${escapeHtml(article.image)}" alt="" />` : ""}
-    <h3 class="news-reader-headline">${escapeHtml(article.title || "Untitled")}</h3>
-    <div class="recap-story">${storyHtml || `<p>${escapeHtml(fallbackText)}</p>`}</div>
-    ${statusMsg ? `<div class="news-reader-status">${escapeHtml(statusMsg)}</div>` : ""}
-    ${article.link ? `<a class="news-reader-source-link" data-external="true" href="${escapeHtml(article.link)}" target="_blank" rel="noopener noreferrer">View original on ${escapeHtml(article.source || "source")} ↗</a>` : ""}
-  `;
+  const renderBody = (storyHtml, statusMsg = "", heroOverride = "") => {
+    const heroImg = heroOverride || article.image || "";
+    return `
+      ${heroImg ? `<img class="news-reader-hero" src="${escapeHtml(heroImg)}" alt="" />` : ""}
+      <h3 class="news-reader-headline">${escapeHtml(article.title || "Untitled")}</h3>
+      <div class="recap-story">${storyHtml || `<p>${escapeHtml(fallbackText)}</p>`}</div>
+      ${statusMsg ? `<div class="news-reader-status">${escapeHtml(statusMsg)}</div>` : ""}
+      ${article.link ? `<a class="news-reader-source-link" data-external="true" href="${escapeHtml(article.link)}" target="_blank" rel="noopener noreferrer">View original on ${escapeHtml(article.source || "source")} ↗</a>` : ""}
+    `;
+  };
 
   newsModalBackdropEl.classList.add("open");
   nmBodyEl.scrollTop = 0;
 
   if (article.link && articleBodyCache.has(article.link)) {
-    nmBodyEl.innerHTML = renderBody(articleBodyCache.get(article.link));
+    const cached = articleBodyCache.get(article.link);
+    nmBodyEl.innerHTML = renderBody(cached.html || cached, "", cached.image || "");
     return;
   }
 
@@ -701,15 +715,13 @@ window.__openNewsModal = async function(idx) {
   if (!needsFullFetch) return;
 
   try {
-    const res = await fetch(`https://api.allorigins.win/get?url=${encodeURIComponent(article.link)}`);
+    const res = await fetch(`${NEWS_WORKER_URL}/article?url=${encodeURIComponent(article.link)}`);
     if (!res.ok) throw new Error("fetch failed");
     const data = await res.json();
-    const paragraphs = extractReadableParagraphs(data.contents || "");
-    if (paragraphs.length >= 2) {
-      const fullHtml = paragraphs.map(p => `<p>${escapeHtml(p)}</p>`).join("");
-      articleBodyCache.set(article.link, fullHtml);
+    if (data.status === "ok" && data.html && (data.paragraphs?.length >= 2 || stripHtml(data.html).length > rssPlainLen)) {
+      articleBodyCache.set(article.link, { html: data.html, image: data.image || "" });
       if (newsModalBackdropEl.classList.contains("open")) {
-        nmBodyEl.innerHTML = renderBody(fullHtml);
+        nmBodyEl.innerHTML = renderBody(data.html, "", data.image || "");
       }
     } else if (newsModalBackdropEl.classList.contains("open")) {
       nmBodyEl.innerHTML = renderBody(rssHtml);
@@ -1211,7 +1223,7 @@ function extractYtVideoId(link, guid) {
 async function fetchYouTubeChannelVideos(channel) {
   if (ytChannelCache.has(channel.id)) return ytChannelCache.get(channel.id);
   const rssUrl = `https://www.youtube.com/feeds/videos.xml?channel_id=${channel.id}`;
-  const apiUrl = `https://api.rss2json.com/v1/api.json?rss_url=${encodeURIComponent(rssUrl)}`;
+  const apiUrl = `${NEWS_WORKER_URL}/rss?url=${encodeURIComponent(rssUrl)}`;
   try {
     const res = await fetch(apiUrl);
     const data = await res.json();
@@ -2347,12 +2359,14 @@ async function fetchFullEspnStory(articleObj, fallbackWebUrl = "") {
 
   if (!merged.story && webUrl) {
     try {
-      const res = await fetch(`https://api.allorigins.win/get?url=${encodeURIComponent(webUrl)}`);
+      const res = await fetch(`${NEWS_WORKER_URL}/article?url=${encodeURIComponent(webUrl)}`);
       if (res.ok) {
         const proxyData = await res.json();
-        const paragraphs = extractReadableParagraphs(proxyData.contents || "");
-        if (paragraphs.length >= 2) {
-          merged.story = paragraphs.map(p => `<p>${escapeHtml(p)}</p>`).join("");
+        if (proxyData.status === "ok" && proxyData.html) {
+          merged.story = proxyData.html;
+          if ((!merged.images || !merged.images.length) && proxyData.image) {
+            merged.images = [{ url: proxyData.image }];
+          }
         }
       }
     } catch {}
@@ -4579,9 +4593,9 @@ window.__switchTeamTab = async function(tab) {
   }
 };
 
-/* ---------- MULTI-SOURCE NEWS (ESPN DIRECT + RSS, OPENS IN-APP) ---------- */
+/* ---------- MULTI-SOURCE NEWS (CLOUDFLARE WORKER RSS + ESPN DIRECT) ---------- */
 async function fetchRssFeed(feed, leagueLabel) {
-  const apiUrl = `https://api.rss2json.com/v1/api.json?rss_url=${encodeURIComponent(feed.url)}`;
+  const apiUrl = `${NEWS_WORKER_URL}/rss?url=${encodeURIComponent(feed.url)}`;
   const res = await fetch(apiUrl);
   const data = await res.json();
   if (data.status !== "ok" || !Array.isArray(data.items)) return [];
