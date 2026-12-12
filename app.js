@@ -469,6 +469,7 @@ function guessXHandle(team, leaguePath) {
     "man city": "ManCity",
     "chelsea": "ChelseaFC",
     "man utd": "ManUtd",
+    "leeds": "LUFC",
     "real madrid": "realmadrid",
     "barcelona": "FCBarcelona",
     "mumbai indians": "mipaltan",
@@ -545,6 +546,7 @@ const standingsCache = new Map();
 const standingsRawCache = new Map();
 const cfbRankingsCache = new Map();
 const ytChannelCache = new Map();
+const ytHighlightSearchCache = new Map();
 const playerStatsCache = new Map();
 const articleBodyCache = new Map();
 const espnArticleCache = new Map();
@@ -643,7 +645,7 @@ let lastCombinedStandings = [];
 let suppressLeagueClick = false;
 let activeTeamPage = null;
 
-/* ---------- IN-APP NEWS ARTICLE READER ---------- */
+/* ---------- IN-APP NEWS ARTICLE READER (CLOUDFLARE WORKER + ESPN) ---------- */
 window.__closeNewsModal = function() {
   newsModalBackdropEl.classList.remove("open");
 };
@@ -668,22 +670,21 @@ function extractReadableParagraphs(htmlText) {
   return unique;
 }
 
-window.__openNewsModal = async function(idx) {
-  const article = displayedNewsArticles[Number(idx)];
+async function openArticleInApp(article, fallbackMeta = "") {
   if (!article) return;
 
   if (article.espnObj) {
-    openEspnArticleInApp(article.espnObj, article.leagueLabel || "ESPN");
+    openEspnArticleInApp(article.espnObj, article.leagueLabel || fallbackMeta || "ESPN");
     return;
   }
   if (isEspnArticleUrl(article.link)) {
-    openEspnArticleInApp(article, article.leagueLabel || "ESPN");
+    openEspnArticleInApp(article, article.leagueLabel || fallbackMeta || "ESPN");
     return;
   }
 
   nmSourceEl.textContent = article.source || "News";
   const timeAgo = formatTimeAgo(article.pubDate);
-  nmMetaEl.textContent = [article.leagueLabel, timeAgo].filter(Boolean).join(" · ");
+  nmMetaEl.textContent = [article.leagueLabel || fallbackMeta, timeAgo].filter(Boolean).join(" · ");
 
   const rssHtml = sanitizeRecapHtml(article.contentHtml || "");
   const rssPlainLen = stripHtml(rssHtml).length;
@@ -731,6 +732,12 @@ window.__openNewsModal = async function(idx) {
       nmBodyEl.innerHTML = renderBody(rssHtml);
     }
   }
+}
+
+window.__openNewsModal = function(idx) {
+  const article = displayedNewsArticles[Number(idx)];
+  if (!article) return;
+  openArticleInApp(article, article.leagueLabel || "");
 };
 
 /* ---------- IN-APP ESPN ARTICLE READER & LINK INTERCEPTOR ---------- */
@@ -823,7 +830,7 @@ async function openEspnArticleInApp(articleObj = {}, metaLabel = "") {
 window.__openTeamNewsModal = function(idx) {
   const article = displayedTeamNewsArticles[Number(idx)];
   if (!article) return;
-  openEspnArticleInApp(article, activeTeamPage?.name || "ESPN");
+  openArticleInApp(article, activeTeamPage?.name || "");
 };
 
 window.__openEspnUrlInApp = function(url, fallbackTitle = "ESPN Article") {
@@ -1213,11 +1220,27 @@ window.__openPlayerModal = async function(btn) {
   }
 };
 
-/* ---------- OFFICIAL YOUTUBE RSS AUTO-EMBEDDER ---------- */
+/* ---------- YOUTUBE HIGHLIGHTS (DATA API v3 VIA WORKER + RSS FALLBACK) ---------- */
 function extractYtVideoId(link, guid) {
   const str = `${link || ""} ${guid || ""}`;
   const match = str.match(/(?:v=|youtu\.be\/|yt:video:)([a-zA-Z0-9_-]{11})/);
   return match ? match[1] : "";
+}
+
+async function fetchYouTubeSearchHighlights(query, days = 10) {
+  const key = `${query.toLowerCase()}|${days}`;
+  if (ytHighlightSearchCache.has(key)) return ytHighlightSearchCache.get(key);
+  try {
+    const url = `${NEWS_WORKER_URL}/highlights?q=${encodeURIComponent(query)}&days=${days}&max=6`;
+    const res = await fetch(url);
+    if (!res.ok) return [];
+    const data = await res.json();
+    if (data.status !== "ok" || !Array.isArray(data.items)) return [];
+    ytHighlightSearchCache.set(key, data.items);
+    return data.items;
+  } catch {
+    return [];
+  }
 }
 
 async function fetchYouTubeChannelVideos(channel) {
@@ -1245,10 +1268,38 @@ async function fetchYouTubeChannelVideos(channel) {
   }
 }
 
-async function loadYouTubeMatchesIntoSlot(slotEl, leaguePath, teamKeywords) {
+function renderYouTubeCardsHtml(videos) {
+  return videos.map(v => `
+    <div class="video-card">
+      <div class="yt-thumb-wrap" onclick="event.stopPropagation(); window.__playYouTubeEmbed(this, '${escapeHtml(v.videoId)}')">
+        <img src="${escapeHtml(v.thumbnail)}" alt="" loading="lazy" />
+        <div class="yt-play-btn">▶</div>
+      </div>
+      <div class="yt-meta-row">
+        <div class="video-title" style="padding:0;">${escapeHtml(v.title)}</div>
+        <span class="yt-channel-badge">${escapeHtml(v.channelName)}</span>
+      </div>
+    </div>
+  `).join("");
+}
+
+async function loadYouTubeMatchesIntoSlot(slotEl, leaguePath, teamKeywords, searchQueryText = "") {
+  if (!slotEl) return;
+
+  if (searchQueryText) {
+    const apiMatches = await fetchYouTubeSearchHighlights(searchQueryText, 10);
+    if (apiMatches.length > 0) {
+      slotEl.innerHTML = renderYouTubeCardsHtml(apiMatches.slice(0, 6));
+      return;
+    }
+  }
+
   const league = leagueMap[leaguePath];
   const channels = league?.ytChannels || [];
-  if (!slotEl || channels.length === 0) return;
+  if (channels.length === 0) {
+    slotEl.innerHTML = `<div class="yt-status-note">No embeddable highlights found yet. Use the YouTube search button below.</div>`;
+    return;
+  }
 
   const results = await Promise.allSettled(channels.map(ch => fetchYouTubeChannelVideos(ch)));
   const seen = new Set();
@@ -1267,22 +1318,11 @@ async function loadYouTubeMatchesIntoSlot(slotEl, leaguePath, teamKeywords) {
   }).slice(0, 6);
 
   if (matched.length === 0) {
-    slotEl.innerHTML = `<div class="yt-status-note">No recent official YouTube uploads matched this matchup yet. Use the YouTube search button below.</div>`;
+    slotEl.innerHTML = `<div class="yt-status-note">No recent embeddable YouTube highlights matched this matchup yet. Use the YouTube search button below.</div>`;
     return;
   }
 
-  slotEl.innerHTML = matched.map(v => `
-    <div class="video-card">
-      <div class="yt-thumb-wrap" onclick="event.stopPropagation(); window.__playYouTubeEmbed(this, '${escapeHtml(v.videoId)}')">
-        <img src="${escapeHtml(v.thumbnail)}" alt="" loading="lazy" />
-        <div class="yt-play-btn">▶</div>
-      </div>
-      <div class="yt-meta-row">
-        <div class="video-title" style="padding:0;">${escapeHtml(v.title)}</div>
-        <span class="yt-channel-badge">${escapeHtml(v.channelName)}</span>
-      </div>
-    </div>
-  `).join("");
+  slotEl.innerHTML = renderYouTubeCardsHtml(matched);
 }
 
 window.__playYouTubeEmbed = function(thumbEl, videoId) {
@@ -1761,8 +1801,7 @@ function isTop25Event(event) {
     const r = c?.curatedRank?.current;
     return r && r >= 1 && r <= 25;
   });
-}
-/* ---------- STANDINGS & PLAYOFF BRACKET LOGIC ---------- */
+}/* ---------- STANDINGS & PLAYOFF BRACKET LOGIC (STRICT 1-N RANKING) ---------- */
 const PREFERRED_STATS = {
   "soccer/eng.1": [
     { keys: ["gamesPlayed"], label: "GP" }, { keys: ["wins"], label: "W" },
@@ -1856,6 +1895,45 @@ function findStatObj(stats, keys) {
   return null;
 }
 
+function getNumericStat(stats, keys) {
+  const obj = findStatObj(stats || [], keys);
+  if (!obj) return null;
+  if (typeof obj.value === "number" && !Number.isNaN(obj.value)) return obj.value;
+  const parsed = parseFloat(String(obj.displayValue || "").replace(/[^0-9.-]/g, ""));
+  return Number.isNaN(parsed) ? null : parsed;
+}
+
+function sortStandingsEntries1ToN(entries) {
+  return (entries || []).slice().sort((a, b) => {
+    const sa = a.stats || [];
+    const sb = b.stats || [];
+
+    const ra = getNumericStat(sa, ["rank", "playoffSeed"]);
+    const rb = getNumericStat(sb, ["rank", "playoffSeed"]);
+    if (ra !== null && rb !== null && ra !== rb) return ra - rb;
+    if (ra !== null && rb === null) return -1;
+    if (ra === null && rb !== null) return 1;
+
+    const ptsA = getNumericStat(sa, ["points", "championshipPts", "cupPoints", "fedexCupPoints", "raceToDubaiPoints", "matchPoints"]);
+    const ptsB = getNumericStat(sb, ["points", "championshipPts", "cupPoints", "fedexCupPoints", "raceToDubaiPoints", "matchPoints"]);
+    if (ptsA !== null && ptsB !== null && ptsA !== ptsB) return ptsB - ptsA;
+
+    const pctA = getNumericStat(sa, ["winPercent"]);
+    const pctB = getNumericStat(sb, ["winPercent"]);
+    if (pctA !== null && pctB !== null && pctA !== pctB) return pctB - pctA;
+
+    const wA = getNumericStat(sa, ["wins", "matchesWon"]);
+    const wB = getNumericStat(sb, ["wins", "matchesWon"]);
+    if (wA !== null && wB !== null && wA !== wB) return wB - wA;
+
+    const diffA = getNumericStat(sa, ["pointDifferential", "differential", "netrr", "netRunRate"]);
+    const diffB = getNumericStat(sb, ["pointDifferential", "differential", "netrr", "netRunRate"]);
+    if (diffA !== null && diffB !== null && diffA !== diffB) return diffB - diffA;
+
+    return 0;
+  });
+}
+
 function pickStandingsColumns(entries, leaguePath) {
   const sampleStats = entries[0]?.stats || [];
   const prefs = PREFERRED_STATS[leaguePath] || [];
@@ -1881,7 +1959,7 @@ function getEntryMeta(entry) {
 }
 
 function renderStandingsCard(group, leaguePath, showLeaguePill = false) {
-  const allEntries = group.entries || [];
+  const allEntries = sortStandingsEntries1ToN(group.entries || []);
   if (allEntries.length === 0) return "";
   const titleMatches = matchesSearch(group.title);
   const entries = searchQuery && !titleMatches
@@ -1900,16 +1978,30 @@ function renderStandingsCard(group, leaguePath, showLeaguePill = false) {
     const stats = entry.stats || [];
     const meta = getEntryMeta(entry);
     const isFav = isFavorited(favLeagueKey, meta.id, [meta.name, meta.fullName, meta.abbr]);
-    const rankStat = findStatObj(stats, ["rank", "playoffSeed"]);
-    const rankDisplay = rankStat?.displayValue || (allEntries.indexOf(entry) + 1);
+    const rankDisplay = allEntries.indexOf(entry) + 1;
     const cellsHtml = cols.map(col => `<td>${escapeHtml(findStatObj(stats, col.keys)?.displayValue ?? "-")}</td>`).join("");
+    const isTeamLeague = leagueMap[leaguePath]?.type === "team";
+    const nameEl = (isTeamLeague && meta.id)
+      ? `<button
+           type="button"
+           class="team-name-btn st-name"
+           style="font-size:0.82rem;"
+           data-league="${escapeHtml(leaguePath)}"
+           data-team-id="${escapeHtml(meta.id)}"
+           data-team-name="${escapeHtml(meta.name)}"
+           data-team-full="${escapeHtml(meta.fullName)}"
+           data-team-logo="${escapeHtml(meta.logo)}"
+           onclick="event.stopPropagation(); window.__openTeamPage(this)"
+         >${isFav ? "★ " : ""}${escapeHtml(meta.name)}</button>`
+      : `<span class="st-name">${isFav ? "★ " : ""}${escapeHtml(meta.name)}</span>`;
+
     return `
       <tr class="${isFav ? "pinned-row" : ""}">
         <td>
           <div class="st-team-cell">
             <span class="st-rank">${escapeHtml(rankDisplay)}</span>
             ${meta.logo ? `<img class="st-logo" src="${escapeHtml(meta.logo)}" alt="" loading="lazy" />` : ""}
-            <span class="st-name">${isFav ? "★ " : ""}${escapeHtml(meta.name)}</span>
+            ${nameEl}
           </div>
         </td>
         ${cellsHtml}
@@ -1925,7 +2017,7 @@ function renderStandingsCard(group, leaguePath, showLeaguePill = false) {
       </div>
       <div class="standings-table-wrap">
         <table class="standings-table">
-          <thead><tr><th>Team / Player</th>${cols.map(c => `<th>${escapeHtml(c.label)}</th>`).join("")}</tr></thead>
+          <thead><tr><th># Team / Player</th>${cols.map(c => `<th>${escapeHtml(c.label)}</th>`).join("")}</tr></thead>
           <tbody>${rowsHtml}</tbody>
         </table>
       </div>
@@ -2012,7 +2104,7 @@ async function renderPlayoffBracket(leaguePath, forceFresh = false) {
       const poll = polls.find(p => (p.name || "").toLowerCase().includes("playoff"))
         || polls.find(p => (p.name || "").toLowerCase().includes("ap"))
         || polls[0];
-      const ranks = (poll?.ranks || []).slice(0, 12);
+      const ranks = (poll?.ranks || []).slice().sort((a, b) => (a.current || 99) - (b.current || 99)).slice(0, 12);
       if (ranks.length < 12) {
         contentEl.innerHTML = `<div class="empty">CFP rankings are not posted yet.</div>`;
         return;
@@ -2055,7 +2147,7 @@ async function renderPlayoffBracket(leaguePath, forceFresh = false) {
     }
 
     if (leaguePath === "soccer/uefa.champions") {
-      const allEntries = collectNodeEntries(raw);
+      const allEntries = sortStandingsEntries1ToN(collectNodeEntries(raw));
       const teams = allEntries.map((e, i) => toBracketTeam(e, leaguePath, i + 1)).sort((a, b) => a.seed - b.seed);
       if (teams.length < 24) {
         contentEl.innerHTML = `<div class="empty">UCL knockout seeding is not available yet.</div>`;
@@ -2081,7 +2173,7 @@ async function renderPlayoffBracket(leaguePath, forceFresh = false) {
     const confNodes = raw.children || [];
     const cardsHtml = confNodes.map(conf => {
       const seenIds = new Set();
-      const entries = collectNodeEntries(conf).filter(e => {
+      const entries = sortStandingsEntries1ToN(collectNodeEntries(conf)).filter(e => {
         const id = e.team?.id || e.team?.name;
         if (!id || seenIds.has(id)) return false;
         seenIds.add(id);
@@ -3420,11 +3512,17 @@ function hydrateYouTubeSlot(drawerEl, data, leaguePath) {
   const comps = data.header?.competitions?.[0]?.competitors || [];
   const awayTeam = comps.find(c => c.homeAway === "away")?.team || comps[0]?.team || {};
   const homeTeam = comps.find(c => c.homeAway === "home")?.team || comps[1]?.team || {};
+  const awayLabel = awayTeam.shortDisplayName || awayTeam.displayName || awayTeam.name || "";
+  const homeLabel = homeTeam.shortDisplayName || homeTeam.displayName || homeTeam.name || "";
+  const leagueLabel = leagueMap[leaguePath]?.label || "";
   const keywords = [
     awayTeam.shortDisplayName, awayTeam.name, awayTeam.location,
     homeTeam.shortDisplayName, homeTeam.name, homeTeam.location
   ].filter(Boolean);
-  loadYouTubeMatchesIntoSlot(slot, leaguePath, keywords);
+  const searchQueryText = (awayLabel && homeLabel)
+    ? `${awayLabel} vs ${homeLabel} ${leagueLabel} highlights`.trim()
+    : "";
+  loadYouTubeMatchesIntoSlot(slot, leaguePath, keywords, searchQueryText);
 }
 
 /* ---------- HIGHLIGHTS: X FIRST -> ESPN DIRECT CLIPS -> YOUTUBE AUTO-EMBEDS ---------- */
@@ -3464,7 +3562,7 @@ function renderHighlightsHtml(data, leaguePath) {
     ${directClipsHtml ? `<div class="x-section-title">2. ESPN Direct In-App Clips (${clips.length})</div>${directClipsHtml}` : ""}
 
     <div class="x-section-title">${directClipsHtml ? "3." : "2."} Broadcaster & League Highlights (In-App)</div>
-    <div class="yt-auto-slot"><div class="yt-status-note">Checking official broadcaster & league YouTube feeds...</div></div>
+    <div class="yt-auto-slot"><div class="yt-status-note">Searching embeddable highlights...</div></div>
 
     <div class="x-section-title">More Highlights</div>
     <div class="x-btn-grid">
@@ -3931,7 +4029,7 @@ function renderCurrentScoreboard() {
   hydrateAllOpenSlots();
 }
 
-/* ---------- MY TEAMS: LIVE -> GAME DAY UPCOMING -> LATEST RESULT ---------- */
+/* ---------- MY TEAMS & UNIVERSAL TEAM SCHEDULE FETCHER ---------- */
 function eventMatchesFav(event, fav) {
   const comps = event?.competitions?.[0]?.competitors || [];
   return comps.some(c => matchesFav(fav, c?.team?.id, [
@@ -3973,13 +4071,61 @@ async function fetchTeamScheduleCached(leaguePath, teamId, forceFresh = false) {
   if (!forceFresh && cached && (Date.now() - cached.ts < 600000)) {
     return cached.events;
   }
+
+  const urls = [];
+  if (leaguePath.startsWith("soccer/")) {
+    // Soccer splits past results and upcoming fixtures (?fixture=true) and clubs may play across competitions (soccer/all)
+    urls.push(
+      `https://site.api.espn.com/apis/site/v2/sports/${leaguePath}/teams/${teamId}/schedule`,
+      `https://site.api.espn.com/apis/site/v2/sports/${leaguePath}/teams/${teamId}/schedule?fixture=true`,
+      `https://site.api.espn.com/apis/site/v2/sports/soccer/all/teams/${teamId}/schedule`,
+      `https://site.api.espn.com/apis/site/v2/sports/soccer/all/teams/${teamId}/schedule?fixture=true`
+    );
+  } else {
+    urls.push(`https://site.api.espn.com/apis/site/v2/sports/${leaguePath}/teams/${teamId}/schedule`);
+  }
+
+  const seen = new Set();
+  const merged = [];
+
   try {
-    const res = await fetch(`https://site.api.espn.com/apis/site/v2/sports/${leaguePath}/teams/${teamId}/schedule`);
-    if (!res.ok) return [];
-    const data = await res.json();
-    const events = data.events || [];
-    teamScheduleCache.set(key, { ts: Date.now(), events });
-    return events;
+    const results = await Promise.allSettled(
+      urls.map(async u => {
+        const res = await fetch(u);
+        if (!res.ok) return [];
+        const data = await res.json();
+        return Array.isArray(data.events) ? data.events : [];
+      })
+    );
+
+    results.forEach(r => {
+      if (r.status !== "fulfilled") return;
+      r.value.forEach(ev => {
+        const idKey = ev?.id ? String(ev.id) : `${ev?.date || ""}|${ev?.name || ""}`;
+        if (!idKey || seen.has(idKey)) return;
+        seen.add(idKey);
+        merged.push(ev);
+      });
+    });
+
+    // Fallback for leagues whose team/schedule endpoint is sparse (e.g., IPL/Cricket)
+    if (merged.length === 0 && leagueMap[leaguePath]) {
+      const recent = await fetchRecentLeagueScoreboardCached(leagueMap[leaguePath], forceFresh);
+      recent.forEach(ev => {
+        const comps = ev?.competitions?.[0]?.competitors || [];
+        if (comps.some(c => String(c?.team?.id) === String(teamId))) {
+          const idKey = String(ev.id);
+          if (!seen.has(idKey)) {
+            seen.add(idKey);
+            merged.push(ev);
+          }
+        }
+      });
+    }
+
+    merged.sort((a, b) => new Date(a.date || 0) - new Date(b.date || 0));
+    teamScheduleCache.set(key, { ts: Date.now(), events: merged });
+    return merged;
   } catch {
     return [];
   }
@@ -4273,7 +4419,7 @@ async function loadScores(silent = false) {
   }
 }
 
-/* ---------- FULL-SCREEN TEAM PAGE ---------- */
+/* ---------- FULL-SCREEN TEAM PAGE (SCHEDULES FOR ALL LEAGUES + CLOUDFLARE NEWS) ---------- */
 function updateTeamFollowBtn() {
   if (!activeTeamPage) return;
   const fav = isFavorited(activeTeamPage.leaguePath, activeTeamPage.teamId, [activeTeamPage.name, activeTeamPage.fullName]);
@@ -4325,7 +4471,10 @@ window.__openTeamPage = async function(btn) {
   let teamInfo = teamDetailCache.get(metaKey);
   if (!teamInfo) {
     try {
-      const res = await fetch(`https://site.api.espn.com/apis/site/v2/sports/${leaguePath}/teams/${teamId}`);
+      let res = await fetch(`https://site.api.espn.com/apis/site/v2/sports/${leaguePath}/teams/${teamId}`);
+      if (!res.ok && leaguePath.startsWith("soccer/")) {
+        res = await fetch(`https://site.api.espn.com/apis/site/v2/sports/soccer/all/teams/${teamId}`);
+      }
       if (res.ok) {
         const json = await res.json();
         teamInfo = json.team || null;
@@ -4354,7 +4503,7 @@ window.__switchTeamTab = async function(tab) {
   document.querySelectorAll("#tp-tabs button").forEach(b => b.classList.toggle("active", b.dataset.tpTab === tab));
   tpBodyEl.innerHTML = `<div class="empty" style="padding:28px 0;">Loading ${escapeHtml(tab)}...</div>`;
 
-  const { leaguePath, teamId, name } = activeTeamPage;
+  const { leaguePath, teamId, name, fullName } = activeTeamPage;
 
   if (tab === "scores") {
     const events = await fetchTeamScheduleCached(leaguePath, teamId, false);
@@ -4365,8 +4514,8 @@ window.__switchTeamTab = async function(tab) {
     }
 
     const liveOrNext = events.filter(e => getEventState(e) !== "post");
-    const completed = events.filter(e => getEventState(e) === "post");
-    const ordered = [...liveOrNext.slice(0, 3), ...completed, ...liveOrNext.slice(3)];
+    const completed = events.filter(e => getEventState(e) === "post").reverse();
+    const ordered = [...liveOrNext.slice(0, 5), ...completed, ...liveOrNext.slice(5)];
 
     const rowsHtml = ordered.map(ev => {
       const comp = ev.competitions?.[0];
@@ -4375,7 +4524,7 @@ window.__switchTeamTab = async function(tab) {
       const home = comps.find(c => c.homeAway === "home") || comps[1];
       const st = getEventState(ev);
       const statusObj = ev.status || comp?.status;
-      const wk = ev.week?.text || "";
+      const wk = ev.week?.text || ev.league?.shortName || ev.league?.name || "";
       const dt = formatEventShortDate(ev.date);
       const tv = (comp?.broadcasts?.[0]?.media?.shortName || comp?.broadcasts?.[0]?.names?.[0] || "");
       const timeStr = st === "in"
@@ -4411,18 +4560,21 @@ window.__switchTeamTab = async function(tab) {
         if (parts.length) oddsLine = `<div class="tp-odds-box">${escapeHtml(parts.join(" · "))}</div>`;
       }
 
-      const cacheKey = `${leaguePath}:${ev.id}`;
+      const eventLeaguePath = leaguePath.startsWith("soccer/")
+        ? (ev.league?.slug ? `soccer/${ev.league.slug}` : leaguePath)
+        : leaguePath;
+      const cacheKey = `${eventLeaguePath}:${ev.id}`;
       const openState = openDrawers.get(cacheKey);
       const drawerOpenClass = openState ? "open" : "";
       const drawerInnerHtml = (openState && summaryCache.has(cacheKey))
-        ? renderBoxScoreHtml(summaryCache.get(cacheKey), leaguePath, openState.tab, openState.playerTeam, openState.playsMode, ev.id)
+        ? renderBoxScoreHtml(summaryCache.get(cacheKey), eventLeaguePath, openState.tab, openState.playerTeam, openState.playsMode, ev.id)
         : "";
 
       return `
         <div
           class="tp-game-item ${ev.id ? "clickable" : ""}"
           data-event-id="${escapeHtml(ev.id || "")}"
-          data-league="${escapeHtml(leaguePath)}"
+          data-league="${escapeHtml(eventLeaguePath)}"
           data-state="${escapeHtml(st)}"
           data-box-tab="${escapeHtml(openState?.tab || "")}"
         >
@@ -4438,30 +4590,64 @@ window.__switchTeamTab = async function(tab) {
       `;
     }).join("");
 
-    tpBodyEl.innerHTML = `<div class="tp-sched-card"><div class="tp-sched-heading">Regular Season</div>${rowsHtml}</div>`;
+    tpBodyEl.innerHTML = `<div class="tp-sched-card"><div class="tp-sched-heading">Schedule & Results</div>${rowsHtml}</div>`;
     hydrateAllOpenSlots(tpBodyEl);
     return;
   }
 
   if (tab === "news") {
     try {
-      const res = await fetch(`https://site.api.espn.com/apis/site/v2/sports/${leaguePath}/news?team=${teamId}&limit=15`);
-      const data = res.ok ? await res.json() : { articles: [] };
-      const list = (data.articles || []).filter(a => !isGamblingAd({ title: a.headline, description: a.description, link: a.links?.web?.href }));
+      const league = leagueMap[leaguePath];
+      const leagueLabel = league?.label || "";
+      const teamFavs = [{ name }, ...(fullName && fullName !== name ? [{ name: fullName }] : [])];
+
+      // Pull from Cloudflare Worker RSS feeds first (Guardian, PFT, MLBTR, BBC, Sky, CBS, Yahoo, etc.)
+      const rssJobs = (league?.rss || []).map(feed =>
+        fetchRssFeed(feed, leagueLabel).then(items =>
+          items.filter(item => {
+            const blob = `${item.title} ${item.description}`.toLowerCase();
+            return teamFavs.some(f => articleMatchesFav(blob, f));
+          })
+        )
+      );
+
+      // Supplement with ESPN team-specific JSON news (still opens in-app via Cloudflare/ESPN reader)
+      const espnJob = fetchEspnTeamNews(leaguePath, teamId, leagueLabel);
+
+      const results = await Promise.allSettled([...rssJobs, espnJob]);
       if (!activeTeamPage || activeTeamPage.tab !== "news") return;
-      if (!list.length) {
+
+      const seen = new Set();
+      const combined = [];
+      results.forEach(r => {
+        if (r.status !== "fulfilled") return;
+        r.value.forEach(item => {
+          const key = item.link || item.title;
+          if (!key || seen.has(key)) return;
+          seen.add(key);
+          combined.push(item);
+        });
+      });
+
+      combined.sort((a, b) => new Date(b.pubDate || 0) - new Date(a.pubDate || 0));
+
+      if (!combined.length) {
         displayedTeamNewsArticles = [];
         tpBodyEl.innerHTML = `<div class="empty">No recent news found for ${escapeHtml(name)}.</div>`;
         return;
       }
-      displayedTeamNewsArticles = list;
-      tpBodyEl.innerHTML = list.map((a, idx) => `
+
+      displayedTeamNewsArticles = combined.slice(0, 25);
+      tpBodyEl.innerHTML = displayedTeamNewsArticles.map((a, idx) => `
         <div class="news-card" role="button" tabindex="0" onclick="window.__openTeamNewsModal(${idx})">
-          ${a.images?.[0]?.url ? `<img src="${escapeHtml(a.images[0].url)}" alt="" loading="lazy" />` : ""}
+          ${a.image ? `<img src="${escapeHtml(a.image)}" alt="" loading="lazy" />` : ""}
           <div class="news-body">
-            <div class="news-headline">${escapeHtml(a.headline || "Untitled")}</div>
+            <div class="news-headline">${escapeHtml(a.title || "Untitled")}</div>
             ${a.description ? `<p class="news-desc">${escapeHtml(a.description)}</p>` : ""}
-            <div class="news-meta"><span class="source-pill">ESPN</span><span>${escapeHtml(formatTimeAgo(a.published))}</span></div>
+            <div class="news-meta">
+              <span class="source-pill">${escapeHtml(a.source || "News")}</span>
+              <span>${escapeHtml(formatTimeAgo(a.pubDate))}</span>
+            </div>
           </div>
         </div>
       `).join("");
@@ -4686,15 +4872,15 @@ async function loadNews(silent = false) {
   const league = leagueMap[currentLeague];
   if (!silent) contentEl.innerHTML = `<div class="empty">Loading news...</div>`;
 
+  const rssJobs = (league.rss || []).map(feed => fetchRssFeed(feed, league.label));
   const espnJob = fetchEspnLeagueNews(league.path).then(list =>
     list
       .filter(a => (a?.type || "").toLowerCase() !== "media")
       .map(a => mapEspnArticleToNewsItem(a, league.label))
       .filter(item => !isGamblingAd(item))
   );
-  const rssJobs = (league.rss || []).map(feed => fetchRssFeed(feed, league.label));
 
-  const results = await Promise.allSettled([espnJob, ...rssJobs]);
+  const results = await Promise.allSettled([...rssJobs, espnJob]);
   const seen = new Set();
   const articles = [];
   results.forEach(r => {
@@ -4725,6 +4911,13 @@ async function loadCombinedNews(silent = false) {
     const favs = getLeagueFavs(league.path);
     const unmappedFavs = [];
 
+    // Always pull from your Cloudflare Worker RSS feeds for every active league
+    (league.rss || []).forEach(feed => {
+      filterJobs.push(
+        fetchRssFeed(feed, league.label).then(items => ({ favs, items }))
+      );
+    });
+
     favs.forEach(fav => {
       if (league.type === "team" && fav.id) {
         directJobs.push(fetchEspnTeamNews(league.path, fav.id, league.label));
@@ -4743,11 +4936,6 @@ async function loadCombinedNews(silent = false) {
             .filter(item => !isGamblingAd(item))
         }))
       );
-      (league.rss || []).forEach(feed => {
-        filterJobs.push(
-          fetchRssFeed(feed, league.label).then(items => ({ favs: unmappedFavs, items }))
-        );
-      });
     }
   });
 
@@ -4765,10 +4953,6 @@ async function loadCombinedNews(silent = false) {
     matched.push(item);
   };
 
-  directResults.forEach(r => {
-    if (r.status === "fulfilled") r.value.forEach(addItem);
-  });
-
   filterResults.forEach(r => {
     if (r.status !== "fulfilled") return;
     const { favs, items } = r.value;
@@ -4778,6 +4962,10 @@ async function loadCombinedNews(silent = false) {
         addItem(item);
       }
     });
+  });
+
+  directResults.forEach(r => {
+    if (r.status === "fulfilled") r.value.forEach(addItem);
   });
 
   matched.sort((a, b) => new Date(b.pubDate || 0) - new Date(a.pubDate || 0));
@@ -4821,13 +5009,14 @@ function mapEspnSearchItemToTeam(item) {
       "nhl": "hockey/nhl",
       "mlb": "baseball/mlb",
       "eng.1": "soccer/eng.1",
+      "eng.2": "soccer/eng.1",
       "premier-league": "soccer/eng.1",
       "uefa.champions": "soccer/uefa.champions",
       "ipl": "cricket/8048",
       "8048": "cricket/8048",
       "indian-premier-league": "cricket/8048"
     };
-    leaguePath = aliasMap[league] || "";
+    leaguePath = aliasMap[league] || (sport === "soccer" ? "soccer/eng.1" : "");
   }
 
   if (!leaguePath || !leagueMap[leaguePath]) return null;
@@ -5005,6 +5194,7 @@ async function loadCurrentView(silent = false) {
 async function triggerManualRefresh() {
   refreshBtnEl.classList.add("spinning");
   ytChannelCache.clear();
+  ytHighlightSearchCache.clear();
   playerStatsCache.clear();
   golferRoundCache.clear();
   articleBodyCache.clear();
@@ -5116,6 +5306,13 @@ leagueButtonsEl.addEventListener("click", (e) => {
   document.querySelectorAll("#league-buttons button").forEach(b => b.classList.remove("active"));
   btn.classList.add("active");
   currentLeague = btn.dataset.path;
+
+  // Always return to the Scores tab when switching sports
+  currentView = "scores";
+  document.querySelectorAll("#view-tabs button").forEach(b => {
+    b.classList.toggle("active", b.dataset.view === "scores");
+  });
+
   selectedStandingsGroup = "all";
   openDrawers.clear();
   openLeaderboardRecaps.clear();
