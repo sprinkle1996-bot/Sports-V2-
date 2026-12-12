@@ -645,7 +645,7 @@ let lastCombinedStandings = [];
 let suppressLeagueClick = false;
 let activeTeamPage = null;
 
-/* ---------- IN-APP NEWS ARTICLE READER (CLOUDFLARE WORKER + ESPN) ---------- */
+/* ---------- IN-APP NEWS ARTICLE READER (VERIFIED NATIVE ARTICLES ONLY) ---------- */
 window.__closeNewsModal = function() {
   newsModalBackdropEl.classList.remove("open");
 };
@@ -686,8 +686,8 @@ async function openArticleInApp(article, fallbackMeta = "") {
   const timeAgo = formatTimeAgo(article.pubDate);
   nmMetaEl.textContent = [article.leagueLabel || fallbackMeta, timeAgo].filter(Boolean).join(" · ");
 
-  const rssHtml = sanitizeRecapHtml(article.contentHtml || "");
-  const rssPlainLen = stripHtml(rssHtml).length;
+  const preloadedHtml = sanitizeRecapHtml(article.articleHtml || article.contentHtml || "");
+  const preloadedLen = stripHtml(preloadedHtml).length;
   const fallbackText = article.description || "";
 
   const renderBody = (storyHtml, statusMsg = "", heroOverride = "") => {
@@ -697,12 +697,16 @@ async function openArticleInApp(article, fallbackMeta = "") {
       <h3 class="news-reader-headline">${escapeHtml(article.title || "Untitled")}</h3>
       <div class="recap-story">${storyHtml || `<p>${escapeHtml(fallbackText)}</p>`}</div>
       ${statusMsg ? `<div class="news-reader-status">${escapeHtml(statusMsg)}</div>` : ""}
-      ${article.link ? `<a class="news-reader-source-link" data-external="true" href="${escapeHtml(article.link)}" target="_blank" rel="noopener noreferrer">View original on ${escapeHtml(article.source || "source")} ↗</a>` : ""}
     `;
   };
 
   newsModalBackdropEl.classList.add("open");
   nmBodyEl.scrollTop = 0;
+
+  if (preloadedLen >= 450) {
+    nmBodyEl.innerHTML = renderBody(preloadedHtml);
+    return;
+  }
 
   if (article.link && articleBodyCache.has(article.link)) {
     const cached = articleBodyCache.get(article.link);
@@ -710,26 +714,23 @@ async function openArticleInApp(article, fallbackMeta = "") {
     return;
   }
 
-  const needsFullFetch = Boolean(article.link && rssPlainLen < 450);
-  nmBodyEl.innerHTML = renderBody(rssHtml, needsFullFetch ? "Loading full article..." : "");
-
-  if (!needsFullFetch) return;
+  nmBodyEl.innerHTML = renderBody(preloadedHtml, "Loading full article...");
 
   try {
     const res = await fetch(`${NEWS_WORKER_URL}/article?url=${encodeURIComponent(article.link)}`);
     if (!res.ok) throw new Error("fetch failed");
     const data = await res.json();
-    if (data.status === "ok" && data.html && (data.paragraphs?.length >= 2 || stripHtml(data.html).length > rssPlainLen)) {
+    if (data.status === "ok" && data.readable && data.html) {
       articleBodyCache.set(article.link, { html: data.html, image: data.image || "" });
       if (newsModalBackdropEl.classList.contains("open")) {
         nmBodyEl.innerHTML = renderBody(data.html, "", data.image || "");
       }
     } else if (newsModalBackdropEl.classList.contains("open")) {
-      nmBodyEl.innerHTML = renderBody(rssHtml);
+      nmBodyEl.innerHTML = renderBody(preloadedHtml);
     }
   } catch {
     if (newsModalBackdropEl.classList.contains("open")) {
-      nmBodyEl.innerHTML = renderBody(rssHtml);
+      nmBodyEl.innerHTML = renderBody(preloadedHtml);
     }
   }
 }
@@ -779,19 +780,22 @@ async function openEspnArticleInApp(articleObj = {}, metaLabel = "") {
     const headline = art?.headline || initialHeadline;
     const storyHtml = sanitizeRecapHtml(art?.story || "");
     const fallback = art?.description || initialDesc;
-    const extHref = toHttps(art?.links?.web?.href || webUrl);
 
     nmBodyEl.innerHTML = `
       ${hero ? `<img class="news-reader-hero" src="${escapeHtml(hero)}" alt="" />` : ""}
       <h3 class="news-reader-headline">${escapeHtml(headline)}</h3>
       <div class="recap-story">${storyHtml || (fallback ? `<p>${escapeHtml(fallback)}</p>` : "")}</div>
       ${statusMsg ? `<div class="news-reader-status">${escapeHtml(statusMsg)}</div>` : ""}
-      ${extHref ? `<a class="news-reader-source-link" data-external="true" href="${escapeHtml(extHref)}" target="_blank" rel="noopener noreferrer">View original on ESPN ↗</a>` : ""}
     `;
   };
 
   newsModalBackdropEl.classList.add("open");
   nmBodyEl.scrollTop = 0;
+
+  if (articleObj?.story && stripHtml(articleObj.story).length >= 450) {
+    renderModal(articleObj);
+    return;
+  }
 
   if (cacheKey && espnArticleCache.has(cacheKey)) {
     const cached = espnArticleCache.get(cacheKey);
@@ -823,7 +827,7 @@ async function openEspnArticleInApp(articleObj = {}, metaLabel = "") {
       renderModal(resolved.article);
     }
   } else if (newsModalBackdropEl.classList.contains("open")) {
-    renderModal(articleObj, "Full article text is unavailable in-app (may require ESPN+).");
+    renderModal(articleObj);
   }
 }
 
@@ -2454,7 +2458,7 @@ async function fetchFullEspnStory(articleObj, fallbackWebUrl = "") {
       const res = await fetch(`${NEWS_WORKER_URL}/article?url=${encodeURIComponent(webUrl)}`);
       if (res.ok) {
         const proxyData = await res.json();
-        if (proxyData.status === "ok" && proxyData.html) {
+        if (proxyData.status === "ok" && proxyData.readable && proxyData.html) {
           merged.story = proxyData.html;
           if ((!merged.images || !merged.images.length) && proxyData.image) {
             merged.images = [{ url: proxyData.image }];
@@ -4417,7 +4421,7 @@ async function loadScores(silent = false) {
   }
 }
 
-/* ---------- FULL-SCREEN TEAM PAGE (SCHEDULES FOR ALL LEAGUES + CLOUDFLARE NEWS) ---------- */
+/* ---------- FULL-SCREEN TEAM PAGE (SCHEDULES FOR ALL LEAGUES + VERIFIED NATIVE NEWS) ---------- */
 function updateTeamFollowBtn() {
   if (!activeTeamPage) return;
   const fav = isFavorited(activeTeamPage.leaguePath, activeTeamPage.teamId, [activeTeamPage.name, activeTeamPage.fullName]);
@@ -4599,12 +4603,12 @@ window.__switchTeamTab = async function(tab) {
       const leagueLabel = league.label || "";
       const teamFavs = [{ name }, ...(fullName && fullName !== name ? [{ name: fullName }] : [])];
 
-      // 1. Dedicated per-team RSS search routed through Cloudflare Worker
-      const teamSearchJob = fetchRssFeed(buildTeamSearchFeed(fullName || name, league), leagueLabel);
+      // 1. Dedicated per-team RSS search (verified readable in-app via Cloudflare Worker)
+      const teamSearchJob = fetchRssFeed(buildTeamSearchFeed(fullName || name, league), leagueLabel, 6);
 
-      // 2. League Cloudflare Worker RSS feeds filtered for this team
+      // 2. League Cloudflare Worker RSS feeds filtered for this team (verified readable in-app)
       const rssJobs = (league.rss || []).map(feed =>
-        fetchRssFeed(feed, leagueLabel).then(items =>
+        fetchRssFeed(feed, leagueLabel, 8).then(items =>
           items.filter(item => {
             const blob = `${item.title} ${item.description}`.toLowerCase();
             return teamFavs.some(f => articleMatchesFav(blob, f));
@@ -4612,7 +4616,7 @@ window.__switchTeamTab = async function(tab) {
         )
       );
 
-      // 3. ESPN team-specific JSON news (opens in-app via Cloudflare/ESPN reader)
+      // 3. Verified readable ESPN team news
       const espnJob = fetchEspnTeamNews(leaguePath, teamId, leagueLabel);
 
       const results = await Promise.allSettled([teamSearchJob, ...rssJobs, espnJob]);
@@ -4634,7 +4638,7 @@ window.__switchTeamTab = async function(tab) {
 
       if (!combined.length) {
         displayedTeamNewsArticles = [];
-        tpBodyEl.innerHTML = `<div class="empty">No recent news found for ${escapeHtml(name)}.</div>`;
+        tpBodyEl.innerHTML = `<div class="empty">No readable in-app news found for ${escapeHtml(name)}.</div>`;
         return;
       }
 
@@ -4780,8 +4784,8 @@ window.__switchTeamTab = async function(tab) {
   }
 };
 
-/* ---------- MULTI-SOURCE NEWS (CLOUDFLARE WORKER RSS + TIMEOUT + PER-TEAM SEARCH) ---------- */
-async function fetchJsonWithTimeout(url, timeoutMs = 8000) {
+/* ---------- MULTI-SOURCE NEWS (VERIFIED NATIVE IN-APP ARTICLES ONLY) ---------- */
+async function fetchJsonWithTimeout(url, timeoutMs = 12000) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -4795,16 +4799,18 @@ async function fetchJsonWithTimeout(url, timeoutMs = 8000) {
   }
 }
 
-async function fetchRssFeed(feed, leagueLabel) {
-  const apiUrl = `${NEWS_WORKER_URL}/rss?url=${encodeURIComponent(feed.url)}`;
-  const data = await fetchJsonWithTimeout(apiUrl, 8000);
+async function fetchRssFeed(feed, leagueLabel, limit = 8) {
+  const apiUrl = `${NEWS_WORKER_URL}/rss?url=${encodeURIComponent(feed.url)}&verify=1&limit=${limit}`;
+  const data = await fetchJsonWithTimeout(apiUrl, 12000);
   if (!data || data.status !== "ok" || !Array.isArray(data.items)) return [];
 
   return data.items
+    .filter(item => item.readable && item.articleHtml && stripHtml(item.articleHtml).length >= 450)
     .map(item => ({
       title: stripHtml(item.title),
       description: stripHtml(item.description).slice(0, 180),
       contentHtml: item.content || item.description || "",
+      articleHtml: item.articleHtml,
       link: item.link,
       pubDate: item.pubDate,
       image: item.thumbnail || item.enclosure?.link || "",
@@ -4842,6 +4848,7 @@ function mapEspnArticleToNewsItem(a, leagueLabel) {
     title: stripHtml(a.headline || "Untitled"),
     description: stripHtml(a.description || "").slice(0, 180),
     contentHtml: a.story || a.description || "",
+    articleHtml: a.story || "",
     link: toHttps(a.links?.web?.href || ""),
     pubDate: a.published || a.lastModified || "",
     image: a.images?.[0]?.url || "",
@@ -4849,6 +4856,48 @@ function mapEspnArticleToNewsItem(a, leagueLabel) {
     leagueLabel,
     espnObj: a
   };
+}
+
+async function verifyEspnArticles(rawArticles, leagueLabel, maxItems = 6) {
+  const candidates = (rawArticles || [])
+    .filter(a => {
+      if (!a || a.premium) return false;
+      if ((a.type || "").toLowerCase() === "media") return false;
+      const webUrl = toHttps(a?.links?.web?.href || "");
+      if (/\/insider\//i.test(webUrl)) return false;
+      return !isGamblingAd({ title: a.headline, description: a.description, link: webUrl });
+    })
+    .slice(0, maxItems);
+
+  const verified = await Promise.allSettled(
+    candidates.map(async a => {
+      if (a.story && stripHtml(a.story).length >= 450) {
+        return mapEspnArticleToNewsItem(a, leagueLabel);
+      }
+      const webUrl = toHttps(a?.links?.web?.href || "");
+      const storyId = String(a?.id || extractEspnStoryId(webUrl) || "");
+      const apiUrl = toHttps(
+        a?.links?.api?.news?.href
+        || a?.links?.api?.self?.href
+        || (storyId ? `https://content.core.api.espn.com/v1/sports/news/${storyId}` : "")
+      );
+      if (!apiUrl) return null;
+      const json = await fetchJsonWithTimeout(apiUrl, 5000);
+      const full = json?.headlines?.[0] || json;
+      if (!full?.story || stripHtml(full.story).length < 450) return null;
+      const hydrated = {
+        ...a,
+        story: full.story,
+        byline: full.byline || a.byline,
+        images: (a.images && a.images.length) ? a.images : (full.images || [])
+      };
+      return mapEspnArticleToNewsItem(hydrated, leagueLabel);
+    })
+  );
+
+  return verified
+    .filter(r => r.status === "fulfilled" && r.value)
+    .map(r => r.value);
 }
 
 function articleMatchesFav(textBlob, fav) {
@@ -4864,17 +4913,12 @@ function articleMatchesFav(textBlob, fav) {
 }
 
 async function fetchEspnTeamNews(leaguePath, teamId, leagueLabel) {
-  try {
-    const res = await fetch(`https://site.api.espn.com/apis/site/v2/sports/${leaguePath}/news?team=${encodeURIComponent(teamId)}&limit=10`);
-    if (!res.ok) return [];
-    const data = await res.json();
-    return (data.articles || [])
-      .filter(a => (a?.type || "").toLowerCase() !== "media")
-      .map(a => mapEspnArticleToNewsItem(a, leagueLabel))
-      .filter(item => !isGamblingAd(item));
-  } catch {
-    return [];
-  }
+  const data = await fetchJsonWithTimeout(
+    `https://site.api.espn.com/apis/site/v2/sports/${leaguePath}/news?team=${encodeURIComponent(teamId)}&limit=10`,
+    6000
+  );
+  if (!data || !Array.isArray(data.articles)) return [];
+  return verifyEspnArticles(data.articles, leagueLabel, 6);
 }
 
 function renderNewsCard(article, idx, showLeaguePill = false) {
@@ -4902,20 +4946,15 @@ function renderNewsList(showLeaguePill) {
   displayedNewsArticles = filtered.slice(0, 30);
   contentEl.innerHTML = displayedNewsArticles.length
     ? displayedNewsArticles.map((a, idx) => renderNewsCard(a, idx, showLeaguePill)).join("")
-    : `<div class="empty">${searchQuery ? `No headlines matched "${escapeHtml(searchQuery)}".` : "No clean news stories available right now."}</div>`;
+    : `<div class="empty">${searchQuery ? `No headlines matched "${escapeHtml(searchQuery)}".` : "No readable in-app news stories available right now."}</div>`;
 }
 
 async function loadNews(silent = false) {
   const league = leagueMap[currentLeague];
-  if (!silent) contentEl.innerHTML = `<div class="empty">Loading news...</div>`;
+  if (!silent) contentEl.innerHTML = `<div class="empty">Loading readable news...</div>`;
 
-  const rssJobs = (league.rss || []).map(feed => fetchRssFeed(feed, league.label));
-  const espnJob = fetchEspnLeagueNews(league.path).then(list =>
-    list
-      .filter(a => (a?.type || "").toLowerCase() !== "media")
-      .map(a => mapEspnArticleToNewsItem(a, league.label))
-      .filter(item => !isGamblingAd(item))
-  );
+  const rssJobs = (league.rss || []).map(feed => fetchRssFeed(feed, league.label, 8));
+  const espnJob = fetchEspnLeagueNews(league.path).then(list => verifyEspnArticles(list, league.label, 6));
 
   const results = await Promise.allSettled([...rssJobs, espnJob]);
   const seen = new Set();
@@ -4939,7 +4978,7 @@ async function loadCombinedNews(silent = false) {
     contentEl.innerHTML = `<div class="empty">Pin a few teams or players first to see a combined news feed here.</div>`;
     return;
   }
-  if (!silent) contentEl.innerHTML = `<div class="empty">Loading news for your pinned teams...</div>`;
+  if (!silent) contentEl.innerHTML = `<div class="empty">Loading readable news for your pinned teams...</div>`;
 
   try {
     const teamFeedJobs = [];
@@ -4948,17 +4987,15 @@ async function loadCombinedNews(silent = false) {
     activeLeagues.forEach(league => {
       const favs = getLeagueFavs(league.path);
 
-      // 1. Dedicated per-team RSS search routed through Cloudflare Worker
       favs.forEach(fav => {
         if (!fav?.name) return;
         const teamFeed = buildTeamSearchFeed(fav.name, league);
-        teamFeedJobs.push(fetchRssFeed(teamFeed, league.label));
+        teamFeedJobs.push(fetchRssFeed(teamFeed, league.label, 6));
       });
 
-      // 2. Curated league Cloudflare Worker RSS feeds filtered for pinned teams
       (league.rss || []).forEach(feed => {
         leagueFilterJobs.push(
-          fetchRssFeed(feed, league.label).then(items => ({ favs, items }))
+          fetchRssFeed(feed, league.label, 8).then(items => ({ favs, items }))
         );
       });
     });
@@ -4990,7 +5027,7 @@ async function loadCombinedNews(silent = false) {
 
     teamResults.forEach(r => {
       if (r.status === "fulfilled") {
-        r.value.slice(0, 6).forEach(addItem);
+        r.value.slice(0, 5).forEach(addItem);
       }
     });
 
