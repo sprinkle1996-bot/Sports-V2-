@@ -4074,7 +4074,6 @@ async function fetchTeamScheduleCached(leaguePath, teamId, forceFresh = false) {
 
   const urls = [];
   if (leaguePath.startsWith("soccer/")) {
-    // Soccer splits past results and upcoming fixtures (?fixture=true) and clubs may play across competitions (soccer/all)
     urls.push(
       `https://site.api.espn.com/apis/site/v2/sports/${leaguePath}/teams/${teamId}/schedule`,
       `https://site.api.espn.com/apis/site/v2/sports/${leaguePath}/teams/${teamId}/schedule?fixture=true`,
@@ -4108,7 +4107,6 @@ async function fetchTeamScheduleCached(leaguePath, teamId, forceFresh = false) {
       });
     });
 
-    // Fallback for leagues whose team/schedule endpoint is sparse (e.g., IPL/Cricket)
     if (merged.length === 0 && leagueMap[leaguePath]) {
       const recent = await fetchRecentLeagueScoreboardCached(leagueMap[leaguePath], forceFresh);
       recent.forEach(ev => {
@@ -4597,12 +4595,15 @@ window.__switchTeamTab = async function(tab) {
 
   if (tab === "news") {
     try {
-      const league = leagueMap[leaguePath];
-      const leagueLabel = league?.label || "";
+      const league = leagueMap[leaguePath] || { path: leaguePath, label: "", rss: [] };
+      const leagueLabel = league.label || "";
       const teamFavs = [{ name }, ...(fullName && fullName !== name ? [{ name: fullName }] : [])];
 
-      // Pull from Cloudflare Worker RSS feeds first (Guardian, PFT, MLBTR, BBC, Sky, CBS, Yahoo, etc.)
-      const rssJobs = (league?.rss || []).map(feed =>
+      // 1. Dedicated per-team RSS search routed through Cloudflare Worker
+      const teamSearchJob = fetchRssFeed(buildTeamSearchFeed(fullName || name, league), leagueLabel);
+
+      // 2. League Cloudflare Worker RSS feeds filtered for this team
+      const rssJobs = (league.rss || []).map(feed =>
         fetchRssFeed(feed, leagueLabel).then(items =>
           items.filter(item => {
             const blob = `${item.title} ${item.description}`.toLowerCase();
@@ -4611,10 +4612,10 @@ window.__switchTeamTab = async function(tab) {
         )
       );
 
-      // Supplement with ESPN team-specific JSON news (still opens in-app via Cloudflare/ESPN reader)
+      // 3. ESPN team-specific JSON news (opens in-app via Cloudflare/ESPN reader)
       const espnJob = fetchEspnTeamNews(leaguePath, teamId, leagueLabel);
 
-      const results = await Promise.allSettled([...rssJobs, espnJob]);
+      const results = await Promise.allSettled([teamSearchJob, ...rssJobs, espnJob]);
       if (!activeTeamPage || activeTeamPage.tab !== "news") return;
 
       const seen = new Set();
@@ -4779,12 +4780,25 @@ window.__switchTeamTab = async function(tab) {
   }
 };
 
-/* ---------- MULTI-SOURCE NEWS (CLOUDFLARE WORKER RSS + ESPN DIRECT) ---------- */
+/* ---------- MULTI-SOURCE NEWS (CLOUDFLARE WORKER RSS + TIMEOUT + PER-TEAM SEARCH) ---------- */
+async function fetchJsonWithTimeout(url, timeoutMs = 8000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { signal: controller.signal });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function fetchRssFeed(feed, leagueLabel) {
   const apiUrl = `${NEWS_WORKER_URL}/rss?url=${encodeURIComponent(feed.url)}`;
-  const res = await fetch(apiUrl);
-  const data = await res.json();
-  if (data.status !== "ok" || !Array.isArray(data.items)) return [];
+  const data = await fetchJsonWithTimeout(apiUrl, 8000);
+  if (!data || data.status !== "ok" || !Array.isArray(data.items)) return [];
 
   return data.items
     .map(item => ({
@@ -4794,10 +4808,33 @@ async function fetchRssFeed(feed, leagueLabel) {
       link: item.link,
       pubDate: item.pubDate,
       image: item.thumbnail || item.enclosure?.link || "",
-      source: feed.source,
+      source: (feed.useItemSource && item.source) ? item.source : (feed.source || item.source || "News"),
       leagueLabel
     }))
-    .filter(item => !isGamblingAd(item));
+    .filter(item => item.title && item.link && !isGamblingAd(item));
+}
+
+function buildTeamSearchFeed(favName, league) {
+  const sportHint = {
+    "football/college-football": "college football",
+    "basketball/mens-college-basketball": "college basketball",
+    "football/nfl": "NFL",
+    "soccer/eng.1": "Premier League",
+    "soccer/uefa.champions": "Champions League",
+    "racing/f1": "F1",
+    "golf/pga": "golf",
+    "hockey/nhl": "NHL",
+    "basketball/nba": "NBA",
+    "baseball/mlb": "MLB",
+    "cricket/8048": "IPL cricket"
+  }[league.path] || league.label;
+
+  const q = `${favName} ${sportHint}`.trim();
+  return {
+    source: league.label,
+    useItemSource: true,
+    url: `https://www.bing.com/news/search?q=${encodeURIComponent(q)}&format=rss`
+  };
 }
 
 function mapEspnArticleToNewsItem(a, leagueLabel) {
@@ -4904,73 +4941,65 @@ async function loadCombinedNews(silent = false) {
   }
   if (!silent) contentEl.innerHTML = `<div class="empty">Loading news for your pinned teams...</div>`;
 
-  const directJobs = [];
-  const filterJobs = [];
+  try {
+    const teamFeedJobs = [];
+    const leagueFilterJobs = [];
 
-  activeLeagues.forEach(league => {
-    const favs = getLeagueFavs(league.path);
-    const unmappedFavs = [];
+    activeLeagues.forEach(league => {
+      const favs = getLeagueFavs(league.path);
 
-    // Always pull from your Cloudflare Worker RSS feeds for every active league
-    (league.rss || []).forEach(feed => {
-      filterJobs.push(
-        fetchRssFeed(feed, league.label).then(items => ({ favs, items }))
-      );
+      // 1. Dedicated per-team RSS search routed through Cloudflare Worker
+      favs.forEach(fav => {
+        if (!fav?.name) return;
+        const teamFeed = buildTeamSearchFeed(fav.name, league);
+        teamFeedJobs.push(fetchRssFeed(teamFeed, league.label));
+      });
+
+      // 2. Curated league Cloudflare Worker RSS feeds filtered for pinned teams
+      (league.rss || []).forEach(feed => {
+        leagueFilterJobs.push(
+          fetchRssFeed(feed, league.label).then(items => ({ favs, items }))
+        );
+      });
     });
 
-    favs.forEach(fav => {
-      if (league.type === "team" && fav.id) {
-        directJobs.push(fetchEspnTeamNews(league.path, fav.id, league.label));
-      } else {
-        unmappedFavs.push(fav);
+    const [teamResults, leagueResults] = await Promise.all([
+      Promise.allSettled(teamFeedJobs),
+      Promise.allSettled(leagueFilterJobs)
+    ]);
+
+    const seen = new Set();
+    const matched = [];
+    const addItem = (item) => {
+      const key = item.link || item.title;
+      if (!key || seen.has(key)) return;
+      seen.add(key);
+      matched.push(item);
+    };
+
+    leagueResults.forEach(r => {
+      if (r.status !== "fulfilled") return;
+      const { favs, items } = r.value;
+      items.forEach(item => {
+        const textBlob = `${item.title} ${item.description}`.toLowerCase();
+        if (favs.some(fav => articleMatchesFav(textBlob, fav))) {
+          addItem(item);
+        }
+      });
+    });
+
+    teamResults.forEach(r => {
+      if (r.status === "fulfilled") {
+        r.value.slice(0, 6).forEach(addItem);
       }
     });
 
-    if (unmappedFavs.length > 0) {
-      filterJobs.push(
-        fetchEspnLeagueNews(league.path).then(list => ({
-          favs: unmappedFavs,
-          items: list
-            .filter(a => (a?.type || "").toLowerCase() !== "media")
-            .map(a => mapEspnArticleToNewsItem(a, league.label))
-            .filter(item => !isGamblingAd(item))
-        }))
-      );
-    }
-  });
-
-  const [directResults, filterResults] = await Promise.all([
-    Promise.allSettled(directJobs),
-    Promise.allSettled(filterJobs)
-  ]);
-
-  const seen = new Set();
-  const matched = [];
-  const addItem = (item) => {
-    const key = item.link || item.title;
-    if (!key || seen.has(key)) return;
-    seen.add(key);
-    matched.push(item);
-  };
-
-  filterResults.forEach(r => {
-    if (r.status !== "fulfilled") return;
-    const { favs, items } = r.value;
-    items.forEach(item => {
-      const textBlob = `${item.title} ${item.description}`.toLowerCase();
-      if (favs.some(fav => articleMatchesFav(textBlob, fav))) {
-        addItem(item);
-      }
-    });
-  });
-
-  directResults.forEach(r => {
-    if (r.status === "fulfilled") r.value.forEach(addItem);
-  });
-
-  matched.sort((a, b) => new Date(b.pubDate || 0) - new Date(a.pubDate || 0));
-  lastNewsArticles = matched;
-  renderNewsList(true);
+    matched.sort((a, b) => new Date(b.pubDate || 0) - new Date(a.pubDate || 0));
+    lastNewsArticles = matched;
+    renderNewsList(true);
+  } catch {
+    if (!silent) contentEl.innerHTML = `<div class="empty">Could not load pinned team news right now. Try refreshing.</div>`;
+  }
 }
 
 /* ---------- GLOBAL TEAM SEARCH (ESPN SEARCH API) ---------- */
