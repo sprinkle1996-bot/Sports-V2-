@@ -1805,7 +1805,9 @@ function isTop25Event(event) {
     const r = c?.curatedRank?.current;
     return r && r >= 1 && r <= 25;
   });
-}/* ---------- STANDINGS & PLAYOFF BRACKET LOGIC (STRICT 1-N RANKING) ---------- */
+}
+
+/* ---------- STANDINGS & PLAYOFF BRACKET LOGIC (STRICT 1-N RANKING) ---------- */
 const PREFERRED_STATS = {
   "soccer/eng.1": [
     { keys: ["gamesPlayed"], label: "GP" }, { keys: ["wins"], label: "W" },
@@ -2667,6 +2669,8 @@ function getHeaderTeams(data) {
     homeId: String(home.team?.id || ""),
     awayAbbr: away.team?.abbreviation || "AWAY",
     homeAbbr: home.team?.abbreviation || "HOME",
+    awayName: away.team?.shortDisplayName || away.team?.displayName || away.team?.name || "",
+    homeName: home.team?.shortDisplayName || home.team?.displayName || home.team?.name || "",
     awayColor: away.team?.color ? `#${away.team.color}` : "#0a84ff",
     homeColor: home.team?.color ? `#${home.team.color}` : "#ff453a"
   };
@@ -2698,7 +2702,7 @@ function renderWinProbBarHtml(data) {
 function renderLastPlayBox(play, fallbackLabel = "Last Play") {
   if (!play?.text && !play?.shortText) return "";
   const period = play.period?.displayValue || (play.period?.number ? `P${play.period.number}` : "");
-  const clock = play.clock?.displayValue || "";
+  const clock = play.clock?.displayValue || play.time?.displayValue || "";
   const score = (play.awayScore !== undefined && play.homeScore !== undefined)
     ? `${play.awayScore}-${play.homeScore}`
     : "";
@@ -3106,37 +3110,347 @@ function renderRinkHtml(data) {
   `;
 }
 
-/* EPL / UCL: Soccer Pitch + 90-Minute Match Timeline */
-function renderSoccerPitchHtml(data) {
-  const keyEvents = data.keyEvents || [];
-  const commentary = data.commentary || [];
-  const latest = keyEvents[keyEvents.length - 1] || commentary[0] || null;
-  const statusText = data.header?.competitions?.[0]?.status?.type?.shortDetail || "";
-  const t = getHeaderTeams(data);
+/* EPL / UCL: Chronological Soccer Commentary & Key Events Merger */
+function parseSoccerClock(rawDisplay, numericVal = null) {
+  const str = String(rawDisplay || "").trim();
+  const upper = str.toUpperCase();
+  if (upper === "HT" || upper.includes("HALF")) {
+    return { baseMin: 45, addedMin: 50, sortMin: 45.5, display: str || "HT" };
+  }
+  if (upper === "FT" || upper.includes("FULL")) {
+    return { baseMin: 95, addedMin: 99, sortMin: 120, display: str || "FT" };
+  }
+  const m = str.match(/(\d+)(?:'?\s*\+\s*(\d+))?/);
+  if (m) {
+    const baseMin = Number(m[1]);
+    const addedMin = Number(m[2] || 0);
+    return {
+      baseMin,
+      addedMin,
+      sortMin: baseMin + (addedMin * 0.01),
+      display: str
+    };
+  }
+  if (typeof numericVal === "number" && !Number.isNaN(numericVal)) {
+    const mins = numericVal > 180 ? Math.floor(numericVal / 60) : numericVal;
+    return { baseMin: mins, addedMin: 0, sortMin: mins, display: `${mins}'` };
+  }
+  return { baseMin: null, addedMin: 0, sortMin: -1, display: str };
+}
 
-  const parseMin = (ev) => {
-    const raw = String(ev?.clock?.displayValue || ev?.time?.displayValue || "");
-    const m = raw.match(/\d+/);
-    return m ? Math.min(95, Number(m[0])) : null;
+function getSoccerFeedItems(data) {
+  const keyEvents = Array.isArray(data?.keyEvents) ? data.keyEvents : [];
+  const commentary = Array.isArray(data?.commentary) ? data.commentary : [];
+
+  const merged = [];
+  const seenIds = new Set();
+  const seenTextKeys = new Set();
+
+  const normalizeItem = (ev, isKeyEvent, seq) => {
+    const play = ev?.play || {};
+    const clockDisplay = ev?.clock?.displayValue
+      || ev?.time?.displayValue
+      || play?.clock?.displayValue
+      || "";
+    const clockVal = ev?.clock?.value ?? ev?.time?.value ?? play?.clock?.value ?? null;
+    const parsed = parseSoccerClock(clockDisplay, clockVal);
+
+    const text = (ev?.text || play?.text || ev?.shortText || play?.shortText || "").trim();
+    const shortText = (ev?.shortText || play?.shortText || text).trim();
+    const typeObj = ev?.type || play?.type || {};
+    const teamObj = ev?.team || play?.team || null;
+    const id = String(ev?.id || play?.id || "");
+    const scoringPlay = Boolean(ev?.scoringPlay || play?.scoringPlay);
+
+    if (!text && !typeObj?.text) return null;
+
+    return {
+      id,
+      text: text || typeObj.text || "",
+      shortText: shortText || text || typeObj.text || "",
+      type: typeObj,
+      team: teamObj,
+      scoringPlay,
+      clock: { displayValue: parsed.display, value: clockVal },
+      time: { displayValue: parsed.display, value: clockVal },
+      period: ev?.period || play?.period || null,
+      awayScore: ev?.awayScore ?? play?.awayScore,
+      homeScore: ev?.homeScore ?? play?.homeScore,
+      __isKeyEvent: isKeyEvent,
+      __baseMin: parsed.baseMin,
+      __sortMin: parsed.sortMin,
+      __seq: Number(ev?.sequence ?? seq)
+    };
   };
 
-  const markersHtml = keyEvents.map(ev => {
-    const min = parseMin(ev);
-    if (min === null) return "";
+  // Add keyEvents first so rich metadata (scoringPlay, team, type) wins deduplication
+  keyEvents.forEach((ev, idx) => {
+    const item = normalizeItem(ev, true, idx);
+    if (!item) return;
+    const textKey = `${item.__baseMin ?? ""}|${item.text.toLowerCase().slice(0, 48)}`;
+    if (item.id) seenIds.add(item.id);
+    seenTextKeys.add(textKey);
+    merged.push(item);
+  });
+
+  commentary.forEach((ev, idx) => {
+    const item = normalizeItem(ev, false, 10000 + idx);
+    if (!item) return;
+    if (item.id && seenIds.has(item.id)) return;
+    const textKey = `${item.__baseMin ?? ""}|${item.text.toLowerCase().slice(0, 48)}`;
+    if (seenTextKeys.has(textKey)) return;
+    if (item.id) seenIds.add(item.id);
+    seenTextKeys.add(textKey);
+    merged.push(item);
+  });
+
+  merged.sort((a, b) => {
+    if (a.__sortMin !== b.__sortMin) return a.__sortMin - b.__sortMin;
+    if (a.__isKeyEvent !== b.__isKeyEvent) return a.__isKeyEvent ? 1 : -1;
+    return a.__seq - b.__seq;
+  });
+
+  return merged;
+}
+
+/* EPL / UCL: Upgraded Live Soccer Pitch, Action Zones, Progress Timeline & Boxscore HUD */
+function renderSoccerPitchHtml(data) {
+  const feed = getSoccerFeedItems(data);
+  const keyEvents = Array.isArray(data?.keyEvents) ? data.keyEvents : [];
+  const latest = feed.length ? feed[feed.length - 1] : null;
+  const headerComp = data.header?.competitions?.[0];
+  const statusObj = headerComp?.status?.type || {};
+  const state = statusObj.state || "";
+  const isLive = state === "in";
+  const isFinal = state === "post";
+  const statusText = statusObj.shortDetail || statusObj.detail || "";
+  const t = getHeaderTeams(data);
+
+  // Determine active team for latest event (by team.id first, then name/abbr match in text)
+  const inferIsAway = (ev) => {
+    if (!ev) return null;
+    const tid = String(ev.team?.id || "");
+    if (tid && tid === t.awayId) return true;
+    if (tid && tid === t.homeId) return false;
+    const blob = `${ev.team?.displayName || ""} ${ev.text || ""}`.toLowerCase();
+    const awayNeedle = (t.awayName || "").toLowerCase();
+    const homeNeedle = (t.homeName || "").toLowerCase();
+    const awayHit = awayNeedle.length >= 3 && blob.includes(awayNeedle);
+    const homeHit = homeNeedle.length >= 3 && blob.includes(homeNeedle);
+    if (awayHit && !homeHit) return true;
+    if (homeHit && !awayHit) return false;
+    return null;
+  };
+
+  const activeIsAway = inferIsAway(latest);
+  const activeColor = activeIsAway === true
+    ? t.awayColor
+    : (activeIsAway === false ? t.homeColor : "#30d158");
+  const activeAbbr = activeIsAway === true
+    ? t.awayAbbr
+    : (activeIsAway === false ? t.homeAbbr : "");
+
+  // Classify latest event to draw dynamic team-colored pitch action zones
+  const latestBlob = `${latest?.type?.text || ""} ${latest?.text || ""}`.toLowerCase();
+  let actionLabel = isLive ? "IN PLAY" : (isFinal ? "FULL TIME" : "PRE-MATCH");
+  let actionCls = "info";
+  let actionZoneSvg = "";
+
+  if (latest) {
+    // Away attacks right (goal x=116), Home attacks left (goal x=4)
+    const attacksRight = activeIsAway !== false;
+    const targetGoalX = attacksRight ? 115.5 : 4.5;
+    const boxX = attacksRight ? 102 : 4;
+    const thirdX = attacksRight ? 82 : 4;
+
+    const isGoal = Boolean(latest.scoringPlay) || /\b(goal!?|penalty\s*-\s*scored|own goal)\b/.test(latestBlob);
+    const isSave = !isGoal && /\b(attempt saved|saved by|great save|goalkeeper saves|\bsave\b)\b/.test(latestBlob);
+    const isCorner = /\bcorner\b/.test(latestBlob);
+    const isFreeKick = /\b(free kick|penalty|foul)\b/.test(latestBlob);
+    const isShot = !isGoal && !isSave && /\b(attempt|shot|header|misses|blocked|crossbar|post|wide|high)\b/.test(latestBlob);
+    const isRed = /\bred card\b/.test(latestBlob);
+    const isYellow = /\byellow card\b/.test(latestBlob);
+    const isSub = /\bsubstitution\b/.test(latestBlob);
+
+    if (isGoal) {
+      actionLabel = "GOAL!";
+      actionCls = "goal";
+      const shotX = attacksRight ? 96 : 24;
+      const shotY = 22;
+      actionZoneSvg = `
+        <rect x="${boxX}" y="13" width="14" height="24" fill="${escapeHtml(activeColor)}" fill-opacity="0.34" />
+        <path class="tracker-shot-arc" d="M ${shotX} ${shotY} Q ${(shotX + targetGoalX) / 2} 17 ${targetGoalX} 25" fill="none" stroke="#ffd60a" stroke-width="1.5" stroke-linecap="round" />
+        <circle class="tracker-pulse" cx="${targetGoalX}" cy="25" r="6" fill="#ffd60a" fill-opacity="0.45" />
+        <circle cx="${targetGoalX}" cy="25" r="2.8" fill="#ffffff" stroke="#ffd60a" stroke-width="1.1" />
+      `;
+    } else if (isSave) {
+      actionLabel = "SAVE";
+      actionCls = "info";
+      const shotX = attacksRight ? 94 : 26;
+      const saveX = attacksRight ? 112 : 8;
+      actionZoneSvg = `
+        <rect x="${boxX}" y="13" width="14" height="24" fill="${escapeHtml(activeColor)}" fill-opacity="0.26" />
+        <path class="tracker-shot-arc" d="M ${shotX} 28 Q ${(shotX + saveX) / 2} 22 ${saveX} 25" fill="none" stroke="#ffffff" stroke-width="1.2" stroke-linecap="round" />
+        <circle class="tracker-pulse" cx="${saveX}" cy="25" r="5" fill="#64d2ff" fill-opacity="0.45" />
+        <circle cx="${saveX}" cy="25" r="2.4" fill="#64d2ff" stroke="#ffffff" stroke-width="0.9" />
+      `;
+    } else if (isShot) {
+      actionLabel = "SHOT";
+      actionCls = latestBlob.includes("missed") || latestBlob.includes("blocked") ? "miss" : "info";
+      const shotX = attacksRight ? 92 : 28;
+      const shotY = 20;
+      actionZoneSvg = `
+        <rect x="${thirdX}" y="4" width="34" height="42" fill="${escapeHtml(activeColor)}" fill-opacity="0.18" />
+        <line class="tracker-shot-arc" x1="${shotX}" y1="${shotY}" x2="${targetGoalX}" y2="23" stroke="${escapeHtml(activeColor)}" stroke-width="1.3" stroke-dasharray="2 1.2" />
+        <circle class="tracker-pulse" cx="${shotX}" cy="${shotY}" r="4.8" fill="${escapeHtml(activeColor)}" fill-opacity="0.4" />
+        <circle cx="${shotX}" cy="${shotY}" r="2.5" fill="#ffffff" stroke="${escapeHtml(activeColor)}" stroke-width="0.9" />
+      `;
+    } else if (isCorner) {
+      actionLabel = "CORNER";
+      actionCls = "info";
+      const cx = attacksRight ? 115 : 5;
+      const cy = 5;
+      const destX = attacksRight ? 105 : 15;
+      actionZoneSvg = `
+        <rect x="${boxX}" y="13" width="14" height="24" fill="${escapeHtml(activeColor)}" fill-opacity="0.24" />
+        <path class="tracker-shot-arc" d="M ${cx} ${cy} Q ${attacksRight ? 112 : 8} 15 ${destX} 25" fill="none" stroke="#ffd60a" stroke-width="1.2" stroke-dasharray="2 1.2" />
+        <circle class="tracker-pulse" cx="${cx}" cy="${cy}" r="4.5" fill="${escapeHtml(activeColor)}" fill-opacity="0.45" />
+        <circle cx="${cx}" cy="${cy}" r="2.2" fill="#ffd60a" stroke="#ffffff" stroke-width="0.8" />
+      `;
+    } else if (isFreeKick) {
+      actionLabel = latestBlob.includes("penalty") ? "PENALTY" : "FREE KICK";
+      actionCls = "info";
+      const fkX = latestBlob.includes("penalty")
+        ? (attacksRight ? 106 : 14)
+        : (attacksRight ? 86 : 34);
+      actionZoneSvg = `
+        <rect x="${thirdX}" y="4" width="34" height="42" fill="${escapeHtml(activeColor)}" fill-opacity="0.16" />
+        <path class="tracker-shot-arc" d="M ${fkX} 25 Q ${(fkX + targetGoalX) / 2} 18 ${targetGoalX} 25" fill="none" stroke="${escapeHtml(activeColor)}" stroke-width="1.2" stroke-dasharray="2.2 1.2" />
+        <circle class="tracker-pulse" cx="${fkX}" cy="25" r="4.8" fill="${escapeHtml(activeColor)}" fill-opacity="0.42" />
+        <circle cx="${fkX}" cy="25" r="2.4" fill="#ffffff" stroke="${escapeHtml(activeColor)}" stroke-width="0.9" />
+      `;
+    } else if (isRed || isYellow) {
+      actionLabel = isRed ? "RED CARD" : "YELLOW CARD";
+      actionCls = isRed ? "miss" : "info";
+      const cardFill = isRed ? "#ff3b30" : "#ffd60a";
+      const midX = activeIsAway === true ? 48 : (activeIsAway === false ? 72 : 60);
+      actionZoneSvg = `
+        <circle class="tracker-pulse" cx="${midX}" cy="25" r="5" fill="${cardFill}" fill-opacity="0.38" />
+        <rect x="${midX - 2.2}" y="21.5" width="4.4" height="7" rx="0.8" fill="${cardFill}" stroke="#ffffff" stroke-width="0.6" />
+      `;
+    } else {
+      if (isSub) actionLabel = "SUB";
+      const midX = activeIsAway === true ? 74 : (activeIsAway === false ? 46 : 60);
+      actionZoneSvg = `
+        <rect x="${activeIsAway === true ? 60 : (activeIsAway === false ? 4 : 40)}" y="4" width="${activeIsAway === null ? 40 : 56}" height="42" fill="${escapeHtml(activeColor)}" fill-opacity="0.12" />
+        ${isLive ? `<circle class="tracker-pulse" cx="${midX}" cy="25" r="4.6" fill="${escapeHtml(activeColor)}" fill-opacity="0.36" />` : ""}
+        <circle cx="${midX}" cy="25" r="2.3" fill="#ffffff" stroke="${escapeHtml(activeColor)}" stroke-width="0.8" />
+      `;
+    }
+  }
+
+  // Live green timeline progress bar + red pulsing dot
+  let currentMin = 0;
+  if (isFinal) {
+    currentMin = 95;
+  } else {
+    const parsedStatus = parseSoccerClock(statusText);
+    if (parsedStatus.baseMin !== null) {
+      currentMin = Math.min(95, parsedStatus.baseMin + Math.min(5, parsedStatus.addedMin));
+    } else if (latest && latest.__baseMin !== null) {
+      currentMin = Math.min(95, latest.__baseMin);
+    }
+  }
+  const progressPct = Math.max(0, Math.min(100, (currentMin / 95) * 100));
+
+  const markerSource = keyEvents.length ? keyEvents : feed;
+  const markersHtml = markerSource.map(ev => {
+    const parsed = parseSoccerClock(ev?.clock?.displayValue || ev?.time?.displayValue || "");
+    if (parsed.baseMin === null) return "";
+    const min = Math.min(95, parsed.baseMin);
     const txt = `${ev.type?.text || ""} ${ev.text || ""}`.toLowerCase();
     let icon = "";
-    if (ev.scoringPlay || txt.includes("goal")) icon = "⚽";
+    if (ev.scoringPlay || /\b(goal!?|penalty\s*-\s*scored)\b/.test(txt)) icon = "⚽";
     else if (txt.includes("red card")) icon = "🟥";
     else if (txt.includes("yellow card")) icon = "🟨";
     if (!icon) return "";
     const pct = Math.max(3, Math.min(97, (min / 95) * 100));
-    return `<span class="soccer-tl-marker" style="left:${pct}%;" title="${escapeHtml(`${min}' ${ev.text || ""}`)}">${icon}</span>`;
+    return `<span class="soccer-tl-marker" style="left:${pct}%;" title="${escapeHtml(`${parsed.display || `${min}'`} ${ev.text || ""}`)}">${icon}</span>`;
   }).filter(Boolean).join("");
+
+  // Possession / Shots / On Target / Corners HUD from boxscore.teams
+  const boxTeams = data.boxscore?.teams || [];
+  const awayBox = boxTeams.find(bt => String(bt.team?.id || "") === t.awayId) || boxTeams[0];
+  const homeBox = boxTeams.find(bt => String(bt.team?.id || "") === t.homeId) || boxTeams[1];
+
+  const getSoccerBoxStat = (teamObj, keys, suffix = "") => {
+    const stats = teamObj?.statistics || [];
+    for (const k of keys) {
+      const lower = k.toLowerCase();
+      const hit = stats.find(s =>
+        (s.name && s.name.toLowerCase() === lower) ||
+        (s.label && s.label.toLowerCase() === lower) ||
+        (s.abbreviation && s.abbreviation.toLowerCase() === lower)
+      );
+      if (hit && hit.displayValue !== undefined && hit.displayValue !== "") {
+        const val = String(hit.displayValue);
+        return suffix && !val.includes(suffix) ? `${val}${suffix}` : val;
+      }
+    }
+    return "-";
+  };
+
+  let hudHtml = "";
+  if (awayBox && homeBox && (awayBox.statistics?.length || homeBox.statistics?.length)) {
+    const hudItems = [
+      {
+        lbl: "Poss",
+        away: getSoccerBoxStat(awayBox, ["possessionPct", "possession"], "%"),
+        home: getSoccerBoxStat(homeBox, ["possessionPct", "possession"], "%")
+      },
+      {
+        lbl: "Shots",
+        away: getSoccerBoxStat(awayBox, ["totalShots", "shotsSummary", "shots"]),
+        home: getSoccerBoxStat(homeBox, ["totalShots", "shotsSummary", "shots"])
+      },
+      {
+        lbl: "On Target",
+        away: getSoccerBoxStat(awayBox, ["shotsOnTarget", "shots on target", "onGoal"]),
+        home: getSoccerBoxStat(homeBox, ["shotsOnTarget", "shots on target", "onGoal"])
+      },
+      {
+        lbl: "Corners",
+        away: getSoccerBoxStat(awayBox, ["wonCorners", "corners", "cornerKicks"]),
+        home: getSoccerBoxStat(homeBox, ["wonCorners", "corners", "cornerKicks"])
+      }
+    ];
+    const hasAnyStat = hudItems.some(i => i.away !== "-" || i.home !== "-");
+    if (hasAnyStat) {
+      hudHtml = `
+        <div class="soccer-hud-stats">
+          ${hudItems.map(item => `
+            <div class="soccer-hud-tile">
+              <div class="soccer-hud-vals">
+                <span style="color:${escapeHtml(t.awayColor)};">${escapeHtml(item.away)}</span>
+                <span class="soccer-hud-sep">/</span>
+                <span style="color:${escapeHtml(t.homeColor)};">${escapeHtml(item.home)}</span>
+              </div>
+              <div class="soccer-hud-lbl">${escapeHtml(item.lbl)}</div>
+            </div>
+          `).join("")}
+        </div>
+      `;
+    }
+  }
 
   return `
     <div class="field-card">
       <div class="field-header">
-        <span class="field-poss">⚽ Match Pitch & Timeline</span>
+        <span class="field-poss">
+          <span class="field-poss-dot" style="background:${escapeHtml(activeColor)};"></span>
+          ${activeAbbr ? `${escapeHtml(activeAbbr)} ` : "⚽ "}
+          <span class="tracker-action-pill ${actionCls}">${escapeHtml(actionLabel)}</span>
+        </span>
         <span class="field-situation">${escapeHtml(statusText)}</span>
       </div>
       <div class="field-svg-wrap">
@@ -3150,18 +3464,24 @@ function renderSoccerPitchHtml(data) {
           <circle cx="60" cy="25" r="8" fill="none" stroke="rgba(255,255,255,0.85)" stroke-width="0.7" />
           <rect x="4" y="13" width="14" height="24" fill="none" stroke="rgba(255,255,255,0.85)" stroke-width="0.7" />
           <rect x="102" y="13" width="14" height="24" fill="none" stroke="rgba(255,255,255,0.85)" stroke-width="0.7" />
-          <text x="12" y="26" fill="rgba(255,255,255,0.75)" font-size="4.5" font-weight="800" text-anchor="middle">${escapeHtml(t.awayAbbr)}</text>
-          <text x="108" y="26" fill="rgba(255,255,255,0.75)" font-size="4.5" font-weight="800" text-anchor="middle">${escapeHtml(t.homeAbbr)}</text>
+          <rect x="1.8" y="19.5" width="2.2" height="11" fill="none" stroke="rgba(255,255,255,0.9)" stroke-width="0.7" />
+          <rect x="116" y="19.5" width="2.2" height="11" fill="none" stroke="rgba(255,255,255,0.9)" stroke-width="0.7" />
+          <text x="11" y="26.5" fill="rgba(255,255,255,0.75)" font-size="4.3" font-weight="800" text-anchor="middle">${escapeHtml(t.awayAbbr)}</text>
+          <text x="109" y="26.5" fill="rgba(255,255,255,0.75)" font-size="4.3" font-weight="800" text-anchor="middle">${escapeHtml(t.homeAbbr)}</text>
+          ${actionZoneSvg}
         </svg>
       </div>
       <div class="soccer-tl-wrap">
         <div class="soccer-tl-track">
           <div class="soccer-tl-line"></div>
+          <div class="soccer-tl-fill" style="width:${progressPct}%;"></div>
+          ${isLive ? `<span class="soccer-tl-now" style="left:${progressPct}%;"></span>` : ""}
           ${markersHtml}
         </div>
         <div class="soccer-tl-ticks"><span>0'</span><span>HT</span><span>90'+</span></div>
       </div>
-      ${latest ? renderLastPlayBox(latest, "Latest Event") : `<div class="empty" style="padding:10px 0;">Match events will appear once kickoff begins.</div>`}
+      ${hudHtml}
+      ${latest ? renderLastPlayBox(latest, "Latest Commentary") : `<div class="empty" style="padding:10px 0;">Match events will appear once kickoff begins.</div>`}
     </div>
   `;
 }
@@ -3225,7 +3545,7 @@ function renderSportTrackerHtml(data, leaguePath) {
   return renderFieldHtml(data);
 }
 
-/* ---------- PLAYS TAB: ALL DRIVES & SPORT-SPECIFIC KEY PLAYS ---------- */
+/* ---------- PLAYS TAB: ALL DRIVES, SOCCER COMMENTARY & KEY PLAYS ---------- */
 function renderPlaysHtml(data, leaguePath, activeMode = "drives") {
   const isFootball = leaguePath === "football/nfl" || leaguePath === "football/college-football";
   const isHockey = leaguePath === "hockey/nhl";
@@ -3254,6 +3574,8 @@ function renderPlaysHtml(data, leaguePath, activeMode = "drives") {
     allDrives.push({ ...currentDrive, __isCurrent: isLiveGame });
   }
 
+  const soccerFeed = isSoccer ? getSoccerFeedItems(data) : [];
+
   let rightTitle = "Key Plays";
   let emptyRightMsg = "No key plays recorded yet.";
   let keyPlays = [];
@@ -3271,8 +3593,9 @@ function renderPlaysHtml(data, leaguePath, activeMode = "drives") {
   } else if (isSoccer) {
     rightTitle = "Goals";
     emptyRightMsg = "No goals scored yet.";
-    keyPlays = (data.keyEvents || []).filter(p =>
-      p.scoringPlay || /\bgoal\b|penalty\s*-\s*scored/i.test(`${p.type?.text || ""} ${p.text || ""}`)
+    const goalSource = soccerFeed.length ? soccerFeed : (data.keyEvents || []);
+    keyPlays = goalSource.filter(p =>
+      p.scoringPlay || /\b(goal!?|penalty\s*-\s*scored|own goal)\b/i.test(`${p.type?.text || ""} ${p.text || ""}`)
     );
   } else if (isBaseball) {
     rightTitle = "Runs";
@@ -3300,7 +3623,9 @@ function renderPlaysHtml(data, leaguePath, activeMode = "drives") {
   const hasDrives = isFootball && allDrives.length > 0;
   const mode = activeMode === "scoring" ? "scoring" : "drives";
 
-  const leftLabel = hasDrives ? `All Drives (${allDrives.length})` : "All Plays";
+  const leftLabel = hasDrives
+    ? `All Drives (${allDrives.length})`
+    : (isSoccer && soccerFeed.length > 0 ? `Commentary (${soccerFeed.length})` : "All Plays");
   const rightLabel = `${rightTitle}${keyPlays.length ? ` (${keyPlays.length})` : ""}`;
 
   const toggleHtml = `
@@ -3318,10 +3643,21 @@ function renderPlaysHtml(data, leaguePath, activeMode = "drives") {
     const clock = p.clock?.displayValue || p.time?.displayValue || "";
     const downDist = p.start?.shortDownDistanceText || "";
     const scoreLine = (p.awayScore !== undefined && p.homeScore !== undefined) ? ` · ${p.awayScore}-${p.homeScore}` : "";
-    const meta = [period, clock, downDist].filter(Boolean).join(" · ") + scoreLine;
+
+    let soccerBadge = "";
+    if (isSoccer) {
+      const txt = `${p.type?.text || ""} ${p.text || ""}`.toLowerCase();
+      if (p.scoringPlay || /\b(goal!?|penalty\s*-\s*scored|own goal)\b/.test(txt)) soccerBadge = "⚽ ";
+      else if (txt.includes("red card")) soccerBadge = "🟥 ";
+      else if (txt.includes("yellow card")) soccerBadge = "🟨 ";
+      else if (txt.includes("substitution")) soccerBadge = "🔁 ";
+    }
+    const teamTag = isSoccer && p.team?.abbreviation ? p.team.abbreviation : "";
+    const meta = [period, clock, teamTag, downDist].filter(Boolean).join(" · ") + scoreLine;
+
     return `
       <div class="play-item">
-        ${meta ? `<div class="play-clock">${escapeHtml(meta)}</div>` : ""}
+        ${meta ? `<div class="play-clock">${soccerBadge}${escapeHtml(meta)}</div>` : ""}
         <div>${escapeHtml(p.text || p.shortText || p.type?.text || "")}</div>
       </div>
     `;
@@ -3361,14 +3697,19 @@ function renderPlaysHtml(data, leaguePath, activeMode = "drives") {
     return toggleHtml + drivesHtml;
   }
 
+  if (isSoccer) {
+    if (soccerFeed.length === 0) {
+      return toggleHtml + `<div class="empty" style="padding:14px 0;">Minute-by-minute commentary not available yet.</div>`;
+    }
+    return toggleHtml + renderPlayRows(soccerFeed.slice(-120).reverse());
+  }
+
   const rawPlays = data.plays?.length ? data.plays : (data.keyEvents?.length ? data.keyEvents : keyPlays);
   if (rawPlays.length === 0) {
     return toggleHtml + `<div class="empty" style="padding:14px 0;">Play-by-play not available yet.</div>`;
   }
   return toggleHtml + renderPlayRows(rawPlays.slice(-25).reverse());
-}
-
-/* ---------- PLAYER STAT BREAKDOWNS (CLICKABLE FOR SEASON STATS) ---------- */
+}/* ---------- PLAYER STAT BREAKDOWNS (CLICKABLE FOR SEASON STATS) ---------- */
 function renderTeamPaneContent(teamObj, showHeading = false, leaguePath = "") {
   const statGroups = (teamObj.statistics || []).filter(g => g.athletes && g.athletes.length > 0);
   const teamName = teamObj.team?.shortDisplayName || teamObj.team?.displayName || teamObj.team?.abbreviation || "Team";
@@ -5624,6 +5965,12 @@ function buildLiveSummarySignature(data) {
   const lastDrivePlay = curPlays[curPlays.length - 1] || prevPlays[prevPlays.length - 1] || null;
   const lastPlay = (data?.plays && data.plays.length) ? data.plays[data.plays.length - 1] : null;
   const lastKeyEvent = (data?.keyEvents && data.keyEvents.length) ? data.keyEvents[data.keyEvents.length - 1] : null;
+  const commentary = Array.isArray(data?.commentary) ? data.commentary : [];
+  const firstComm = commentary[0] || null;
+  const lastComm = commentary.length ? commentary[commentary.length - 1] : null;
+  const boxTeamsSig = (data?.boxscore?.teams || [])
+    .map(bt => (bt.statistics || []).slice(0, 12).map(s => `${s.name || s.label || ""}=${s.displayValue ?? ""}`).join(","))
+    .join("|");
   const sit = data?.situation || comp.situation || {};
 
   return [
@@ -5638,6 +5985,10 @@ function buildLiveSummarySignature(data) {
     lastPlay?.id || lastPlay?.text || "",
     data?.keyEvents?.length || 0,
     lastKeyEvent?.id || lastKeyEvent?.text || "",
+    commentary.length,
+    firstComm?.id || firstComm?.text || "",
+    lastComm?.id || lastComm?.text || "",
+    boxTeamsSig,
     sit.balls ?? "",
     sit.strikes ?? "",
     sit.outs ?? "",
