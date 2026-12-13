@@ -547,6 +547,7 @@ const standingsRawCache = new Map();
 const cfbRankingsCache = new Map();
 const ytChannelCache = new Map();
 const ytHighlightSearchCache = new Map();
+const highlightlyCache = new Map();
 const playerStatsCache = new Map();
 const articleBodyCache = new Map();
 const espnArticleCache = new Map();
@@ -1222,7 +1223,66 @@ window.__openPlayerModal = async function(btn) {
   } catch {
     pmBodyEl.innerHTML = `<div class="empty" style="padding:28px 0;">Could not load season stats right now.</div>`;
   }
+};/* ---------- HIGHLIGHTLY CLIPS (FREE-TIER BATCH-CACHED VIA WORKER) ---------- */
+async function fetchHighlightlyClips(leaguePath, meta = {}) {
+  const key = `${leaguePath}|${meta.date || ""}|${meta.homeAbbr || meta.home}|${meta.awayAbbr || meta.away}`;
+  if (highlightlyCache.has(key)) return highlightlyCache.get(key);
+
+  const params = new URLSearchParams({
+    league: leaguePath,
+    date: meta.date || "",
+    home: meta.home || "",
+    away: meta.away || "",
+    homeShort: meta.homeShort || "",
+    awayShort: meta.awayShort || "",
+    homeAbbr: meta.homeAbbr || "",
+    awayAbbr: meta.awayAbbr || ""
+  });
+
+  try {
+    const res = await fetch(`${NEWS_WORKER_URL}/highlightly?${params.toString()}`);
+    if (!res.ok) return [];
+    const data = await res.json();
+    const items = (data.status === "ok" && Array.isArray(data.items)) ? data.items : [];
+    highlightlyCache.set(key, items);
+    return items;
+  } catch {
+    return [];
+  }
+}
+
+window.__playEmbedUrl = function(thumbEl, embedUrl) {
+  if (!thumbEl || !embedUrl) return;
+  let src = embedUrl;
+  if (/youtube\.com\/embed\//i.test(src) && !/[?&]autoplay=/i.test(src)) {
+    src += (src.includes("?") ? "&" : "?") + "autoplay=1&rel=0";
+  }
+  const wrap = document.createElement("div");
+  wrap.className = "yt-iframe-wrap";
+  wrap.innerHTML = `<iframe src="${escapeHtml(src)}" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe>`;
+  thumbEl.replaceWith(wrap);
 };
+
+function renderHighlightlyCardsHtml(clips) {
+  return clips.map(c => {
+    const mediaHtml = c.embedUrl
+      ? `<div class="yt-thumb-wrap" onclick="event.stopPropagation(); window.__playEmbedUrl(this, '${escapeHtml(c.embedUrl)}')">
+           ${c.thumbnail ? `<img src="${escapeHtml(c.thumbnail)}" alt="" loading="lazy" />` : ""}
+           <div class="yt-play-btn">▶</div>
+         </div>`
+      : `<a class="x-action-btn" style="margin:8px;" href="${escapeHtml(c.url)}" target="_blank" rel="noopener noreferrer">▶ Watch Highlight ↗</a>`;
+
+    return `
+      <div class="video-card">
+        ${mediaHtml}
+        <div class="yt-meta-row">
+          <div class="video-title" style="padding:0;">${escapeHtml(c.title)}</div>
+          <span class="yt-channel-badge">${c.verified ? "✓ " : ""}${escapeHtml(c.channelName)}</span>
+        </div>
+      </div>
+    `;
+  }).join("");
+}
 
 /* ---------- YOUTUBE HIGHLIGHTS (DATA API v3 VIA WORKER + RSS FALLBACK) ---------- */
 function extractYtVideoId(link, guid) {
@@ -2542,9 +2602,7 @@ async function hydrateRecapSlot(drawerEl, data, leaguePath, eventId, fallbackEve
       : "The ESPN recap will appear here right after the event finishes.";
     slot.innerHTML = `<div class="empty" style="padding:18px 8px;">${msg}</div>`;
   }
-}
-
-/* ---------- FOOTBALL FIELD & DRIVE VISUALIZER (TEAM-COLORED TRAIL) ---------- */
+}/* ---------- FOOTBALL FIELD & DRIVE VISUALIZER (TEAM-COLORED TRAIL) ---------- */
 function renderFieldHtml(data) {
   const drives = data.drives || {};
   const activeDrive = drives.current || (drives.previous?.length ? drives.previous[drives.previous.length - 1] : null);
@@ -3183,7 +3241,6 @@ function getSoccerFeedItems(data) {
     };
   };
 
-  // Add keyEvents first so rich metadata (scoringPlay, team, type) wins deduplication
   keyEvents.forEach((ev, idx) => {
     const item = normalizeItem(ev, true, idx);
     if (!item) return;
@@ -3226,7 +3283,6 @@ function renderSoccerPitchHtml(data) {
   const statusText = statusObj.shortDetail || statusObj.detail || "";
   const t = getHeaderTeams(data);
 
-  // Determine active team for latest event (by team.id first, then name/abbr match in text)
   const inferIsAway = (ev) => {
     if (!ev) return null;
     const tid = String(ev.team?.id || "");
@@ -3250,14 +3306,12 @@ function renderSoccerPitchHtml(data) {
     ? t.awayAbbr
     : (activeIsAway === false ? t.homeAbbr : "");
 
-  // Classify latest event to draw dynamic team-colored pitch action zones
   const latestBlob = `${latest?.type?.text || ""} ${latest?.text || ""}`.toLowerCase();
   let actionLabel = isLive ? "IN PLAY" : (isFinal ? "FULL TIME" : "PRE-MATCH");
   let actionCls = "info";
   let actionZoneSvg = "";
 
   if (latest) {
-    // Away attacks right (goal x=116), Home attacks left (goal x=4)
     const attacksRight = activeIsAway !== false;
     const targetGoalX = attacksRight ? 115.5 : 4.5;
     const boxX = attacksRight ? 102 : 4;
@@ -3349,7 +3403,6 @@ function renderSoccerPitchHtml(data) {
     }
   }
 
-  // Live green timeline progress bar + red pulsing dot
   let currentMin = 0;
   if (isFinal) {
     currentMin = 95;
@@ -3378,7 +3431,6 @@ function renderSoccerPitchHtml(data) {
     return `<span class="soccer-tl-marker" style="left:${pct}%;" title="${escapeHtml(`${parsed.display || `${min}'`} ${ev.text || ""}`)}">${icon}</span>`;
   }).filter(Boolean).join("");
 
-  // Possession / Shots / On Target / Corners HUD from boxscore.teams
   const boxTeams = data.boxscore?.teams || [];
   const awayBox = boxTeams.find(bt => String(bt.team?.id || "") === t.awayId) || boxTeams[0];
   const homeBox = boxTeams.find(bt => String(bt.team?.id || "") === t.homeId) || boxTeams[1];
@@ -3709,7 +3761,9 @@ function renderPlaysHtml(data, leaguePath, activeMode = "drives") {
     return toggleHtml + `<div class="empty" style="padding:14px 0;">Play-by-play not available yet.</div>`;
   }
   return toggleHtml + renderPlayRows(rawPlays.slice(-25).reverse());
-}/* ---------- PLAYER STAT BREAKDOWNS (CLICKABLE FOR SEASON STATS) ---------- */
+}
+
+/* ---------- PLAYER STAT BREAKDOWNS (CLICKABLE FOR SEASON STATS) ---------- */
 function renderTeamPaneContent(teamObj, showHeading = false, leaguePath = "") {
   const statGroups = (teamObj.statistics || []).filter(g => g.athletes && g.athletes.length > 0);
   const teamName = teamObj.team?.shortDisplayName || teamObj.team?.displayName || teamObj.team?.abbreviation || "Team";
@@ -3852,14 +3906,33 @@ function extractAllGameVideos(data) {
   return clips;
 }
 
-function hydrateYouTubeSlot(drawerEl, data, leaguePath) {
+async function hydrateYouTubeSlot(drawerEl, data, leaguePath) {
   const slot = drawerEl.querySelector(".yt-auto-slot");
   if (!slot) return;
-  const comps = data.header?.competitions?.[0]?.competitors || [];
+  const headerComp = data.header?.competitions?.[0] || {};
+  const comps = headerComp.competitors || [];
   const awayTeam = comps.find(c => c.homeAway === "away")?.team || comps[0]?.team || {};
   const homeTeam = comps.find(c => c.homeAway === "home")?.team || comps[1]?.team || {};
   const awayLabel = awayTeam.shortDisplayName || awayTeam.displayName || awayTeam.name || "";
   const homeLabel = homeTeam.shortDisplayName || homeTeam.displayName || homeTeam.name || "";
+
+  // 1. Try Highlightly first (batch-cached per league + date on Worker)
+  const gameDate = (headerComp.date || "").slice(0, 10);
+  const hlClips = await fetchHighlightlyClips(leaguePath, {
+    date: gameDate,
+    home: homeTeam.displayName || homeLabel,
+    away: awayTeam.displayName || awayLabel,
+    homeShort: homeLabel,
+    awayShort: awayLabel,
+    homeAbbr: homeTeam.abbreviation || "",
+    awayAbbr: awayTeam.abbreviation || ""
+  });
+  if (hlClips.length > 0) {
+    slot.innerHTML = renderHighlightlyCardsHtml(hlClips);
+    return;
+  }
+
+  // 2. Fallback to YouTube Data API v3 + broadcaster RSS
   const leagueLabel = leagueMap[leaguePath]?.label || "";
   const keywords = [
     awayTeam.shortDisplayName, awayTeam.name, awayTeam.location,
@@ -3871,7 +3944,7 @@ function hydrateYouTubeSlot(drawerEl, data, leaguePath) {
   loadYouTubeMatchesIntoSlot(slot, leaguePath, keywords, searchQueryText);
 }
 
-/* ---------- HIGHLIGHTS: X FIRST -> ESPN DIRECT CLIPS -> YOUTUBE AUTO-EMBEDS ---------- */
+/* ---------- HIGHLIGHTS: X FIRST -> ESPN DIRECT CLIPS -> HIGHLIGHTLY / YOUTUBE ---------- */
 function renderHighlightsHtml(data, leaguePath) {
   const headerComp = data.header?.competitions?.[0];
   const comps = headerComp?.competitors || [];
@@ -4017,9 +4090,7 @@ async function toggleBoxScore(cardEl) {
   } catch {
     drawer.innerHTML = `<div class="empty" style="padding:14px 0;">Could not load game details.</div>`;
   }
-}
-
-/* ---------- SCOREBOARD CARDS ---------- */
+}/* ---------- SCOREBOARD CARDS ---------- */
 function getEventState(event) {
   return event?.status?.type?.state || event?.competitions?.[0]?.status?.type?.state || "post";
 }
