@@ -5581,3 +5581,29 @@ window.addEventListener("pageshow", (e) => {
 
 // Keep 30-second background refresh while open
 setInterval(() => refreshTodayScoresIfReady(25000), 30000);
+
+/* ---------- DESKTOP KEYBOARD SHORTCUTS (ESC & SEARCH) ---------- */
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    if (newsModalBackdropEl.classList.contains("open")) {
+      window.__closeNewsModal();
+    } else if (playerModalBackdropEl.classList.contains("open")) {
+      window.__closePlayerModal();
+    } else if (teamPageEl.classList.contains("open")) {
+      window.__closeTeamPage();
+    } else if (searchQuery) {
+      searchInputEl.value = "";
+      searchQuery = "";
+      searchClearEl.classList.remove("visible");
+      applySearchToCurrentView();
+    }
+  } else if (
+    e.key === "/" &&
+    document.activeElement?.tagName !== "INPUT" &&
+    document.activeElement?.tagName !== "TEXTAREA" &&
+    document.activeElement?.tagName !== "SELECT"
+  ) {
+    e.preventDefault();
+    searchInputEl.focus();
+  }
+});
