@@ -2624,6 +2624,7 @@ function renderFieldHtml(data) {
           ${trailW > 0.5 ? `<rect x="${trailX}" y="18" width="${trailW}" height="10" fill="${escapeHtml(possColor)}" fill-opacity="0.65" rx="1.5" />` : ""}
           ${fdX !== null && isCurrent ? `<line x1="${fdX}" y1="4" x2="${fdX}" y2="42" stroke="#ffd60a" stroke-width="1" />` : ""}
           <line x1="${ballX}" y1="4" x2="${ballX}" y2="42" stroke="${escapeHtml(possColor)}" stroke-width="0.9" />
+          ${isCurrent ? `<circle class="tracker-pulse" cx="${ballX}" cy="23" r="5" fill="${escapeHtml(possColor)}" fill-opacity="0.45" />` : ""}
           <circle cx="${ballX}" cy="23" r="3.4" fill="#ffffff" stroke="${escapeHtml(possColor)}" stroke-width="1" />
           <ellipse cx="${ballX}" cy="23" rx="2" ry="1.2" fill="#8b4513" />
         </svg>
@@ -4603,10 +4604,8 @@ window.__switchTeamTab = async function(tab) {
       const leagueLabel = league.label || "";
       const teamFavs = [{ name }, ...(fullName && fullName !== name ? [{ name: fullName }] : [])];
 
-      // 1. Dedicated per-team RSS search (verified readable in-app via Cloudflare Worker)
       const teamSearchJob = fetchRssFeed(buildTeamSearchFeed(fullName || name, league), leagueLabel, 6);
 
-      // 2. League Cloudflare Worker RSS feeds filtered for this team (verified readable in-app)
       const rssJobs = (league.rss || []).map(feed =>
         fetchRssFeed(feed, leagueLabel, 8).then(items =>
           items.filter(item => {
@@ -4616,7 +4615,6 @@ window.__switchTeamTab = async function(tab) {
         )
       );
 
-      // 3. Verified readable ESPN team news
       const espnJob = fetchEspnTeamNews(leaguePath, teamId, leagueLabel);
 
       const results = await Promise.allSettled([teamSearchJob, ...rssJobs, espnJob]);
@@ -5270,6 +5268,7 @@ async function triggerManualRefresh() {
   teamScheduleCache.clear();
   teamDetailCache.clear();
   recentScoreboardCache.clear();
+  liveSummarySignatures.clear();
   lastRefreshAt = Date.now();
   try {
     await loadCurrentView(true);
@@ -5607,3 +5606,224 @@ document.addEventListener("keydown", (e) => {
     searchInputEl.focus();
   }
 });
+
+/* ---------- 6-SECOND SURGICAL LIVE GAMECAST POLLER ---------- */
+const LIVE_POLL_MS = 6000;
+const liveSummarySignatures = new Map();
+const inFlightLivePolls = new Set();
+
+function buildLiveSummarySignature(data) {
+  const comp = data?.header?.competitions?.[0] || {};
+  const status = comp.status?.type || {};
+  const comps = comp.competitors || [];
+  const scores = comps.map(c => `${c.homeAway || ""}:${c.score ?? ""}`).join("|");
+
+  const curPlays = data?.drives?.current?.plays || [];
+  const prevDrives = data?.drives?.previous || [];
+  const prevPlays = prevDrives.length ? (prevDrives[prevDrives.length - 1].plays || []) : [];
+  const lastDrivePlay = curPlays[curPlays.length - 1] || prevPlays[prevPlays.length - 1] || null;
+  const lastPlay = (data?.plays && data.plays.length) ? data.plays[data.plays.length - 1] : null;
+  const lastKeyEvent = (data?.keyEvents && data.keyEvents.length) ? data.keyEvents[data.keyEvents.length - 1] : null;
+  const sit = data?.situation || comp.situation || {};
+
+  return [
+    status.state || "",
+    status.shortDetail || "",
+    scores,
+    data?.drives?.current?.id || "",
+    curPlays.length,
+    prevDrives.length,
+    lastDrivePlay?.id || lastDrivePlay?.text || "",
+    data?.plays?.length || 0,
+    lastPlay?.id || lastPlay?.text || "",
+    data?.keyEvents?.length || 0,
+    lastKeyEvent?.id || lastKeyEvent?.text || "",
+    sit.balls ?? "",
+    sit.strikes ?? "",
+    sit.outs ?? "",
+    sit.onFirst ? 1 : 0,
+    sit.onSecond ? 1 : 0,
+    sit.onThird ? 1 : 0,
+    sit.possession || ""
+  ].join("::");
+}
+
+function updateCardHeaderInPlace(cardEl, data, leaguePath) {
+  const comp = data?.header?.competitions?.[0];
+  if (!comp) return;
+
+  const state = comp.status?.type?.state || cardEl.dataset.state || "in";
+  const statusText = comp.status?.type?.shortDetail || comp.status?.type?.detail || "";
+  const isLive = state === "in";
+  const isFinal = state === "post";
+  cardEl.dataset.state = state;
+
+  const competitors = comp.competitors || [];
+  const away = competitors.find(c => c.homeAway === "away") || competitors[0];
+  const home = competitors.find(c => c.homeAway === "home") || competitors[1];
+
+  const statusEl = cardEl.querySelector(":scope > .status-row .status");
+  if (statusEl && statusText) {
+    statusEl.classList.toggle("live", isLive);
+    statusEl.textContent = `${isLive ? "● " : ""}${statusText}`;
+  }
+
+  const teamRows = cardEl.querySelectorAll(":scope > .team-row");
+  if (teamRows.length >= 2) {
+    [away, home].forEach((c, idx) => {
+      if (!c) return;
+      const row = teamRows[idx];
+      const scoreEl = row.querySelector(".score");
+      if (scoreEl && c.score !== undefined && c.score !== null) {
+        const val = state === "pre" ? "-" : String(c.score);
+        scoreEl.textContent = val;
+        scoreEl.classList.toggle("score-long", val.length > 5);
+      }
+      row.classList.toggle("loser", isFinal && c.winner === false);
+    });
+
+    const isFootball = leaguePath === "football/nfl" || leaguePath === "football/college-football";
+    if (isFootball) {
+      const activeDrive = data.drives?.current || null;
+      const curPlays = activeDrive?.plays || [];
+      const lastPlay = curPlays[curPlays.length - 1] || {};
+      const possTeamId = isLive
+        ? String(comp.situation?.possession || data.situation?.possession || activeDrive?.team?.id || "")
+        : "";
+
+      teamRows.forEach(row => {
+        const btn = row.querySelector(".team-name-btn");
+        const existingBall = row.querySelector(".poss-ball");
+        const hasPoss = Boolean(possTeamId && btn?.dataset.teamId && String(btn.dataset.teamId) === possTeamId);
+        if (hasPoss && !existingBall && btn) {
+          const span = document.createElement("span");
+          span.className = "poss-ball";
+          span.title = "Possession";
+          span.textContent = "🏈";
+          btn.insertAdjacentElement("afterend", span);
+        } else if (!hasPoss && existingBall) {
+          existingBall.remove();
+        }
+      });
+
+      const statusRight = cardEl.querySelector(":scope > .status-row .status-right");
+      if (statusRight) {
+        const downDist = isLive
+          ? (
+              comp.situation?.downDistanceText
+              || [
+                lastPlay.end?.shortDownDistanceText || lastPlay.start?.shortDownDistanceText || "",
+                (lastPlay.end?.possessionText || lastPlay.start?.possessionText)
+                  ? `@ ${lastPlay.end?.possessionText || lastPlay.start?.possessionText}`
+                  : ""
+              ].filter(Boolean).join(" ")
+            )
+          : "";
+        let tagEl = statusRight.querySelector(".down-dist-tag");
+        if (downDist) {
+          if (!tagEl) {
+            tagEl = document.createElement("span");
+            tagEl.className = "down-dist-tag";
+            statusRight.prepend(tagEl);
+          }
+          tagEl.textContent = downDist;
+        } else if (tagEl) {
+          tagEl.remove();
+        }
+      }
+    }
+  }
+
+  const tpLines = cardEl.querySelectorAll(":scope > .tp-match-grid .tp-team-line");
+  if (tpLines.length >= 2) {
+    [away, home].forEach((c, idx) => {
+      if (!c) return;
+      const valEl = tpLines[idx].querySelector(".tp-tval");
+      if (valEl && c.score !== undefined && c.score !== null) {
+        valEl.textContent = state === "pre" ? "" : String(c.score);
+      }
+      tpLines[idx].classList.toggle("loser", isFinal && c.winner === false);
+    });
+    const metaLive = cardEl.querySelector(":scope > .tp-match-grid .live-txt");
+    if (metaLive && statusText) {
+      metaLive.textContent = `${isLive ? "● " : ""}${statusText}`;
+    }
+  }
+}
+
+async function pollSingleLiveDrawer(cardEl) {
+  const leaguePath = cardEl.dataset.league;
+  const eventId = cardEl.dataset.eventId;
+  if (!leaguePath || !eventId) return;
+
+  const cacheKey = `${leaguePath}:${eventId}`;
+  const drawerState = openDrawers.get(cacheKey);
+  if (!drawerState) return;
+
+  const activeTab = drawerState.tab || "tracker";
+  if (activeTab === "highlights" || activeTab === "recap") return;
+  if (inFlightLivePolls.has(cacheKey)) return;
+
+  inFlightLivePolls.add(cacheKey);
+  try {
+    const res = await fetch(
+      `https://site.api.espn.com/apis/site/v2/sports/${leaguePath}/summary?event=${eventId}`,
+      { cache: "no-store" }
+    );
+    if (!res.ok) return;
+    const data = await res.json();
+
+    const latestState = openDrawers.get(cacheKey);
+    const drawer = cardEl.querySelector(".box-drawer.open");
+    if (!latestState || !drawer || latestState.tab === "highlights" || latestState.tab === "recap") return;
+
+    const prevSig = liveSummarySignatures.get(cacheKey)
+      || (summaryCache.has(cacheKey) ? buildLiveSummarySignature(summaryCache.get(cacheKey)) : "");
+    const nextSig = buildLiveSummarySignature(data);
+
+    summaryCache.set(cacheKey, data);
+    liveSummarySignatures.set(cacheKey, nextSig);
+
+    if (prevSig && prevSig === nextSig) return;
+
+    updateCardHeaderInPlace(cardEl, data, leaguePath);
+
+    const tmp = document.createElement("div");
+    tmp.innerHTML = renderBoxScoreHtml(
+      data,
+      leaguePath,
+      latestState.tab,
+      latestState.playerTeam,
+      latestState.playsMode,
+      eventId
+    );
+    const newBody = tmp.querySelector(".box-body");
+    const curBody = drawer.querySelector(".box-body");
+    if (newBody && curBody) {
+      curBody.innerHTML = newBody.innerHTML;
+      const playBox = curBody.querySelector(".last-play-box");
+      if (playBox) {
+        playBox.classList.add("play-flash");
+        setTimeout(() => playBox.classList.remove("play-flash"), 900);
+      }
+    }
+  } catch {
+    // Ignore transient network hiccups; next 6s tick will retry
+  } finally {
+    inFlightLivePolls.delete(cacheKey);
+  }
+}
+
+function runSurgicalLivePoll() {
+  if (document.hidden || openDrawers.size === 0 || isWatchingVideo()) return;
+  const openLiveCards = document.querySelectorAll(
+    '.game-card[data-state="in"][data-event-id], .tp-game-item[data-state="in"][data-event-id]'
+  );
+  openLiveCards.forEach(cardEl => {
+    if (cardEl.querySelector(".box-drawer.open")) {
+      pollSingleLiveDrawer(cardEl);
+    }
+  });
+}
+
+setInterval(runSurgicalLivePoll, LIVE_POLL_MS);
