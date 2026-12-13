@@ -2557,3 +2557,35 @@ a {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
+
+/* ---------- LIVE GAMECAST PULSE & PLAY FLASH ANIMATIONS ---------- */
+.tracker-pulse {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: gamecastPulse 1.8s ease-out infinite;
+}
+
+@keyframes gamecastPulse {
+  0% { opacity: 0.9; transform: scale(0.85); }
+  70% { opacity: 0.15; transform: scale(1.35); }
+  100% { opacity: 0; transform: scale(1.45); }
+}
+
+.tracker-shot-arc {
+  stroke-dasharray: 160;
+  stroke-dashoffset: 160;
+  animation: drawShotArc 0.55s ease-out forwards;
+}
+
+@keyframes drawShotArc {
+  to { stroke-dashoffset: 0; }
+}
+
+.last-play-box.play-flash {
+  animation: playFlash 0.9s ease-out;
+}
+
+@keyframes playFlash {
+  0% { border-color: var(--gold); background: rgba(255, 214, 10, 0.14); }
+  100% { border-color: var(--border); background: var(--surface); }
+}
