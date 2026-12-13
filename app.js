@@ -3933,7 +3933,13 @@ async function hydrateYouTubeSlot(drawerEl, data, leaguePath) {
   }
 
   // 2. Fallback to YouTube Data API v3 + broadcaster RSS
-  const leagueLabel = leagueMap[leaguePath]?.label || "";
+  const ytLeagueHints = {
+    "soccer/eng.1": "Premier League",
+    "soccer/uefa.champions": "Champions League",
+    "football/college-football": "college football",
+    "basketball/mens-college-basketball": "college basketball"
+  };
+  const leagueLabel = ytLeagueHints[leaguePath] || leagueMap[leaguePath]?.label || "";
   const keywords = [
     awayTeam.shortDisplayName, awayTeam.name, awayTeam.location,
     homeTeam.shortDisplayName, homeTeam.name, homeTeam.location
@@ -4818,6 +4824,41 @@ async function loadScores(silent = false) {
       const combined = [];
       results.forEach(r => { if (r.status === "fulfilled") combined.push(...r.value); });
       lastEvents = deduplicateGolfEvents(combined.map(ev => ({ event: ev }))).map(x => x.event);
+      renderCurrentScoreboard();
+      return;
+    }
+
+    if (currentLeague === "football/college-football") {
+      const baseUrl = getScoreboardUrl(league);
+      const sep = baseUrl.includes("?") ? "&" : "?";
+      const fetchJsonSafe = (u) => fetch(u)
+        .then(r => (r.ok ? r.json() : { events: [] }))
+        .catch(() => ({ events: [] }));
+
+      const [regData, postData] = await Promise.all([
+        fetchJsonSafe(`${baseUrl}${sep}seasontype=2`),
+        fetchJsonSafe(`${baseUrl}${sep}seasontype=3`),
+        silent ? refreshOpenDrawerSummaries() : Promise.resolve()
+      ]);
+
+      let combined = [...(regData.events || []), ...(postData.events || [])];
+
+      if (combined.length === 0) {
+        const ym = formatYYYYMMDD(getSelectedDateObj()).slice(0, 6);
+        const monthUrl = `https://site.api.espn.com/apis/site/v2/sports/football/college-football/scoreboard?groups=80&limit=400&dates=${ym}`;
+        const [mReg, mPost] = await Promise.all([
+          fetchJsonSafe(`${monthUrl}&seasontype=2`),
+          fetchJsonSafe(`${monthUrl}&seasontype=3`)
+        ]);
+        combined = [...(mReg.events || []), ...(mPost.events || [])];
+      }
+
+      const seen = new Set();
+      lastEvents = combined.filter(ev => {
+        if (!ev?.id || seen.has(String(ev.id))) return false;
+        seen.add(String(ev.id));
+        return true;
+      });
       renderCurrentScoreboard();
       return;
     }
