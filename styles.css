@@ -1218,32 +1218,13 @@ a {
   height: 3px;
   background: var(--surface-3);
   border-radius: 999px;
-  position: relative;
-  overflow: hidden;
-}
-
-.soccer-tl-fill {
-  height: 100%;
-  background: var(--green);
-  border-radius: 999px;
-  transition: width 0.4s ease;
-}
-
-.soccer-tl-now {
-  position: absolute;
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  background: var(--live);
-  border: 1.5px solid #ffffff;
-  transform: translateX(-50%);
-  box-shadow: 0 0 8px rgba(255, 59, 48, 0.85);
 }
 
 .soccer-tl-marker {
   position: absolute;
   transform: translateX(-50%);
   font-size: 0.8rem;
+  z-index: 3;
 }
 
 .soccer-tl-ticks {
@@ -1251,37 +1232,6 @@ a {
   justify-content: space-between;
   font-size: 0.66rem;
   color: var(--text-sec);
-}
-
-.soccer-hud-stats {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 6px;
-  margin-top: 8px;
-}
-
-.soccer-hud-pill {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 5px 7px;
-  font-size: 0.7rem;
-}
-
-.soccer-hud-pill .hud-val {
-  font-weight: 800;
-  color: var(--text);
-  font-variant-numeric: tabular-nums;
-}
-
-.soccer-hud-pill .hud-lbl {
-  font-size: 0.64rem;
-  font-weight: 700;
-  color: var(--text-sec);
-  text-transform: uppercase;
 }
 
 .cricket-balls {
@@ -2640,3 +2590,73 @@ a {
   0% { border-color: var(--gold); background: rgba(255, 214, 10, 0.14); }
   100% { border-color: var(--border); background: var(--surface); }
 }
+
+/* ---------- SOCCER LIVE TIMELINE & HUD STATS ---------- */
+.soccer-tl-fill {
+  position: absolute;
+  left: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  height: 3px;
+  background: var(--green);
+  border-radius: 999px;
+  z-index: 1;
+}
+
+.soccer-tl-now {
+  position: absolute;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--live);
+  box-shadow: 0 0 0 3px rgba(255, 59, 48, 0.3);
+  z-index: 2;
+  animation: soccerPulse 1.6s ease-out infinite;
+}
+
+@keyframes soccerPulse {
+  0% { box-shadow: 0 0 0 0 rgba(255, 59, 48, 0.55); }
+  70% { box-shadow: 0 0 0 6px rgba(255, 59, 48, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(255, 59, 48, 0); }
+}
+
+.soccer-hud-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  margin: 8px 0;
+}
+
+.soccer-hud-tile {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 6px 4px;
+  text-align: center;
+}
+
+.soccer-hud-vals {
+  font-size: 0.76rem;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.soccer-hud-sep {
+  color: var(--text-dim);
+  margin: 0 2px;
+  font-weight: 600;
+}
+
+.soccer-hud-lbl {
+  font-size: 0.64rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  color: var(--text-sec);
+  margin-top: 2px;
+}
+```[cite: 3]
+
+Commit this as `styles.css` alongside the updated `index.html` (`styles.css?v=13`, `app.js?v=19`) and `app.js` to keep all three frontend files in sync.
